@@ -387,18 +387,18 @@ struct WorkspaceSnapshotTests {
 
         #expect(built.newLayouts.count == 1)
         #expect(built.workflow.steps.map(\.kind) == [
-            .openApp, .arrangeWindow,
-            .openApp, .arrangeWindow,
-            .openApp, .arrangeWindow,
+            .openAndArrangeApp,
+            .openAndArrangeApp,
+            .openAndArrangeApp,
             .audioOutput,
         ])
         #expect(built.workflow.steps[0].primary == "Notes")
-        #expect(built.workflow.steps[2].primary == "Slack")
-        #expect(built.workflow.steps[3].secondary == BuiltInLayouts.prefix + "right-half")
-        #expect(built.workflow.steps[4].primary == "Terminal")
-        #expect(built.workflow.steps[5].secondary == built.newLayouts[0].id)
-        #expect(built.workflow.steps[5].amount == 2)
-        #expect(built.workflow.steps[6].primary == "Studio Display Speakers")
+        #expect(built.workflow.steps[1].primary == "Slack")
+        #expect(built.workflow.steps[1].secondary == BuiltInLayouts.prefix + "right-half")
+        #expect(built.workflow.steps[2].primary == "Terminal")
+        #expect(built.workflow.steps[2].secondary == built.newLayouts[0].id)
+        #expect(built.workflow.steps[2].amount == 2)
+        #expect(built.workflow.steps[3].primary == "Studio Display Speakers")
     }
 
     @Test func buildAutoRulesUpdatesExistingAndAppendsNew() {
@@ -525,5 +525,142 @@ struct AppSectionTests {
             #expect(!section.title.isEmpty)
             #expect(!section.symbol.isEmpty)
         }
+    }
+}
+
+@Suite("Open & Place and Parallel Execution")
+struct OpenAndPlaceAndParallelTests {
+    @Test func workflowDecodesBackwardCompatibly() throws {
+        let legacyJSON = #"{"name":"Legacy","steps":[{"id":"00000000-0000-0000-0000-000000000002","kind":"openApp","isEnabled":true,"primary":"Safari","secondary":"","amount":0}]}"#
+        let decoded = try JSONDecoder().decode(Workflow.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.name == "Legacy")
+        #expect(decoded.symbol == "bolt.fill")
+        #expect(decoded.steps.count == 1)
+        #expect(decoded.runInParallel == false)
+        #expect(decoded.triggers.isEmpty)
+
+        let combined = Step.new(.openAndArrangeApp)
+        #expect(combined.secondary == BuiltInLayouts.prefix + "left-half")
+        #expect(Step(kind: .openAndArrangeApp, primary: "Xcode", secondary: "builtin.right-half").summary == "Open & place Xcode → Right Half")
+    }
+
+    @MainActor
+    @Test func executionBatchesSplitOnWaitBarriersWhenParallel() {
+        let a = Step(kind: .openAndArrangeApp, primary: "Slack")
+        let b = Step(kind: .openAndArrangeApp, primary: "Notes")
+        let wait = Step(kind: .wait, amount: 2)
+        let c = Step(kind: .setVolume, amount: 40)
+
+        let seq = Runner.executionBatches(for: [a, b, wait, c], parallel: false)
+        #expect(seq.map(\.count) == [1, 1, 1, 1])
+
+        let par = Runner.executionBatches(for: [a, b, wait, c], parallel: true)
+        #expect(par.count == 3)
+        #expect(par[0].map(\.id) == [a.id, b.id])
+        #expect(par[1].map(\.id) == [wait.id])
+        #expect(par[2].map(\.id) == [c.id])
+    }
+
+    @MainActor
+    @Test func runnerExecutesParallelBatchesAndReportsFailures() async {
+        let runner = Runner(
+            executeStep: { step in
+                step.primary == "Fail" ? .failed("err") : .ok
+            },
+            notifyUser: { _ in }
+        )
+        let s1 = Step(kind: .openAndArrangeApp, primary: "Safari")
+        let s2 = Step(kind: .openAndArrangeApp, primary: "Fail")
+        let s3 = Step(kind: .wait, amount: 0)
+        let s4 = Step(kind: .openApp, primary: "Notes")
+        let wf = Workflow(name: "ParallelFlow", steps: [s1, s2, s3, s4], runInParallel: true)
+
+        await withCheckedContinuation { continuation in
+            runner.run(wf) { continuation.resume() }
+        }
+
+        #expect(runner.stepStatuses[s1.id] == .ok)
+        #expect(runner.stepStatuses[s2.id] == .failed("err"))
+        #expect(runner.stepStatuses[s3.id] == .ok)
+        #expect(runner.stepStatuses[s4.id] == .ok)
+        #expect(runner.lastSummary == "“ParallelFlow” finished with 1 failed step")
+    }
+}
+
+@Suite("Trigger Matching")
+struct TriggerMatchingTests {
+    @Test func displayCountMatchesOnlyOnTransitionIntoTarget() {
+        let dual = WorkflowTrigger(kind: .displayCount, displayCount: 2)
+        #expect(dual.matchesDisplayCount(2, previousCount: 1) == true)
+        #expect(dual.matchesDisplayCount(2, previousCount: 2) == false)
+        #expect(dual.matchesDisplayCount(3, previousCount: 2) == false)
+
+        let single = WorkflowTrigger(kind: .displayCount, displayCount: 1)
+        #expect(single.matchesDisplayCount(1, previousCount: 2) == true)
+        #expect(single.matchesDisplayCount(2, previousCount: 1) == false)
+    }
+
+    @Test func wifiMatchesCaseInsensitivelyOnTransition() {
+        let trigger = WorkflowTrigger(kind: .wifiSSID, ssid: "Office-5G")
+        #expect(trigger.matchesWiFi("office-5g", previousSSID: "Home") == true)
+        #expect(trigger.matchesWiFi("Office-5G", previousSSID: "office-5g") == false)
+        #expect(trigger.matchesWiFi("Other", previousSSID: "Home") == false)
+        #expect(trigger.matchesWiFi(nil, previousSSID: "Office-5G") == false)
+    }
+
+    @Test func bluetoothMatchesNewlyConnectedDeviceByNameOrAddress() {
+        let byName = WorkflowTrigger(kind: .bluetoothDevice, bluetoothDevice: "AirPods Pro")
+        #expect(byName.matchesBluetooth(connected: ["airpods pro", "aa-bb"], previousConnected: []) == true)
+        #expect(byName.matchesBluetooth(connected: ["AirPods Pro"], previousConnected: ["airpods pro"]) == false)
+
+        let byAddr = WorkflowTrigger(kind: .bluetoothDevice, bluetoothDevice: "AA-BB-CC")
+        #expect(byAddr.matchesBluetooth(connected: ["aa-bb-cc"], previousConnected: ["11-22"]) == true)
+    }
+
+    @Test func scheduleMatchesTimeAndWeekdayOrEveryDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        // 2026-12-10 is Thursday (weekday 5)
+        let thursday0930 = Date(timeIntervalSince1970: 1796895000) // 2026-12-10 09:30:00 UTC
+        let friday0930 = thursday0930.addingTimeInterval(86400)   // weekday 6
+
+        let thursdayOnly = WorkflowTrigger(kind: .schedule, hour: 9, minute: 30, weekdays: [5])
+        #expect(thursdayOnly.matchesSchedule(date: thursday0930, calendar: calendar) == true)
+        #expect(thursdayOnly.matchesSchedule(date: friday0930, calendar: calendar) == false)
+
+        let daily = WorkflowTrigger(kind: .schedule, hour: 9, minute: 30, weekdays: [])
+        #expect(daily.matchesSchedule(date: thursday0930, calendar: calendar) == true)
+        #expect(daily.matchesSchedule(date: friday0930, calendar: calendar) == true)
+    }
+}
+
+@Suite("Quick Grid Selection")
+struct QuickGridSelectionTests {
+    @Test func moveAndResizeRespectGridBounds() {
+        var sel = QuickGridSelection(startCol: 0, startRow: 0, endCol: 1, endRow: 1)
+        sel.move(dx: 10, dy: 10, cols: 4, rows: 3)
+        #expect(sel.col == 2 && sel.row == 1)
+        #expect(sel.colSpan == 2 && sel.rowSpan == 2)
+
+        sel.resize(dx: -1, dy: 0, cols: 4, rows: 3)
+        let cells = sel.toGridCells(cols: 4, rows: 3)
+        #expect(cells == GridCells(cols: 4, rows: 3, col: 2, row: 1, colSpan: 1, rowSpan: 2))
+    }
+
+    @Test func readoutCalculatesPercentAndPixels() {
+        let sel = QuickGridSelection(startCol: 0, startRow: 0, endCol: 3, endRow: 5)
+        let info = sel.readout(cols: 8, rows: 6, screenSize: CGSize(width: 1440, height: 900))
+        #expect(info.percentText == "50% × 100%")
+        #expect(info.pixelText == "720 × 900 px")
+    }
+}
+
+@Suite("Remote Server Routes")
+struct RemoteServerTests {
+    @Test func parsesManifestAndVolumeActionsWithValidToken() {
+        let token = "tok123"
+        #expect(RemoteServer.parseRequest("GET /manifest.json?t=tok123 HTTP/1.1\r\n", token: token) == .manifest)
+        #expect(RemoteServer.parseRequest("GET /manifest.json HTTP/1.1\r\n", token: token) == .forbidden)
+        #expect(RemoteServer.parseRequest("POST /api/do/volume%3A65?t=tok123 HTTP/1.1\r\n", token: token) == .action("volume:65"))
     }
 }

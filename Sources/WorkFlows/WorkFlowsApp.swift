@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static let store = Store()
     @MainActor static let runner = Runner()
     @MainActor static let windows = WindowManager()
+    @MainActor static let triggers = TriggerManager()
 
     private var launchedAt = Date()
     private var finishedLaunching = false
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.store.clearDeletedLayout(id: id)
         }
         Self.windows.start()
+        Self.triggers.start()
     }
 
     @MainActor

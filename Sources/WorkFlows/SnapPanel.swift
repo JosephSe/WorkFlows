@@ -343,7 +343,64 @@ struct ZoneTile: View {
 
 // MARK: - Quick Layout
 
-/// A borderless panel that can take key presses (Esc to cancel).
+struct QuickGridSelection: Equatable {
+    var startCol: Int
+    var startRow: Int
+    var endCol: Int
+    var endRow: Int
+
+    var col: Int { min(startCol, endCol) }
+    var row: Int { min(startRow, endRow) }
+    var colSpan: Int { abs(startCol - endCol) + 1 }
+    var rowSpan: Int { abs(startRow - endRow) + 1 }
+
+    mutating func move(dx: Int, dy: Int, cols: Int, rows: Int) {
+        let safeCols = max(cols, 1)
+        let safeRows = max(rows, 1)
+        let maxCol = max(0, safeCols - colSpan)
+        let maxRow = max(0, safeRows - rowSpan)
+        let nextCol = min(max(col + dx, 0), maxCol)
+        let nextRow = min(max(row + dy, 0), maxRow)
+        let spanC = colSpan
+        let spanR = rowSpan
+        startCol = nextCol
+        endCol = nextCol + spanC - 1
+        startRow = nextRow
+        endRow = nextRow + spanR - 1
+    }
+
+    mutating func resize(dx: Int, dy: Int, cols: Int, rows: Int) {
+        let safeCols = max(cols, 1)
+        let safeRows = max(rows, 1)
+        endCol = min(max(endCol + dx, 0), safeCols - 1)
+        endRow = min(max(endRow + dy, 0), safeRows - 1)
+    }
+
+    func toGridCells(cols: Int, rows: Int) -> GridCells {
+        GridCells(
+            cols: max(cols, 1),
+            rows: max(rows, 1),
+            col: col,
+            row: row,
+            colSpan: colSpan,
+            rowSpan: rowSpan
+        )
+    }
+
+    func readout(cols: Int, rows: Int, screenSize: CGSize) -> (percentText: String, pixelText: String) {
+        let safeCols = max(cols, 1)
+        let safeRows = max(rows, 1)
+        let wRatio = Double(colSpan) / Double(safeCols)
+        let hRatio = Double(rowSpan) / Double(safeRows)
+        let wPct = Int((wRatio * 100).rounded())
+        let hPct = Int((hRatio * 100).rounded())
+        let wPx = Int((CGFloat(wRatio) * screenSize.width).rounded())
+        let hPx = Int((CGFloat(hRatio) * screenSize.height).rounded())
+        return ("\(wPct)% × \(hPct)%", "\(wPx) × \(hPx) px")
+    }
+}
+
+/// A borderless panel that can take key presses (Esc to cancel, Arrows/Return to navigate).
 private final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
@@ -351,10 +408,10 @@ private final class OverlayPanel: NSPanel {
 private final class QuickGridView: NSView {
     var cols = 8
     var rows = 6
-    var onFinish: ((GridCells?) -> Void)?
+    var onFinish: ((GridCells?, Bool) -> Void)?
 
-    private var start: (col: Int, row: Int)?
-    private var current: (col: Int, row: Int)?
+    private var selection: QuickGridSelection?
+    private var commandHeld = false
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -367,26 +424,61 @@ private final class QuickGridView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        start = cell(at: event)
-        current = start
+        commandHeld = event.modifierFlags.contains(.command)
+        let c = cell(at: event)
+        selection = QuickGridSelection(startCol: c.col, startRow: c.row, endCol: c.col, endRow: c.row)
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        current = cell(at: event)
+        commandHeld = event.modifierFlags.contains(.command)
+        let c = cell(at: event)
+        if selection == nil {
+            selection = QuickGridSelection(startCol: c.col, startRow: c.row, endCol: c.col, endRow: c.row)
+        } else {
+            selection?.endCol = c.col
+            selection?.endRow = c.row
+        }
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let start, let end = current else { return }
-        let col = min(start.col, end.col)
-        let row = min(start.row, end.row)
-        onFinish?(GridCells(cols: cols, rows: rows, col: col, row: row,
-                            colSpan: abs(start.col - end.col) + 1, rowSpan: abs(start.row - end.row) + 1))
+        guard let selection else { return }
+        let save = event.modifierFlags.contains(.command) || commandHeld
+        onFinish?(selection.toGridCells(cols: cols, rows: rows), save)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        let isCmd = event.modifierFlags.contains(.command)
+        if isCmd != commandHeld {
+            commandHeld = isCmd
+            needsDisplay = true
+        }
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { onFinish?(nil) } else { super.keyDown(with: event) }
+        commandHeld = event.modifierFlags.contains(.command)
+        switch event.keyCode {
+        case 53: // Esc
+            onFinish?(nil, false)
+        case 36, 76: // Return / Enter
+            if let selection {
+                onFinish?(selection.toGridCells(cols: cols, rows: rows), commandHeld)
+            }
+        case 123, 124, 125, 126: // Left, Right, Down, Up
+            let dx = event.keyCode == 123 ? -1 : (event.keyCode == 124 ? 1 : 0)
+            let dy = event.keyCode == 126 ? -1 : (event.keyCode == 125 ? 1 : 0)
+            if selection == nil {
+                selection = QuickGridSelection(startCol: 0, startRow: 0, endCol: 0, endRow: 0)
+            } else if event.modifierFlags.contains(.shift) {
+                selection?.resize(dx: dx, dy: dy, cols: cols, rows: rows)
+            } else {
+                selection?.move(dx: dx, dy: dy, cols: cols, rows: rows)
+            }
+            needsDisplay = true
+        default:
+            super.keyDown(with: event)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -396,14 +488,21 @@ private final class QuickGridView: NSView {
         let cellWidth = bounds.width / CGFloat(cols)
         let cellHeight = bounds.height / CGFloat(rows)
 
-        if let start, let current {
-            let col = min(start.col, current.col)
-            let row = min(start.row, current.row)
-            let selection = NSRect(x: CGFloat(col) * cellWidth, y: CGFloat(row) * cellHeight,
-                                   width: CGFloat(abs(start.col - current.col) + 1) * cellWidth,
-                                   height: CGFloat(abs(start.row - current.row) + 1) * cellHeight)
+        var selectedRect: NSRect?
+        if let selection {
+            let rect = NSRect(
+                x: CGFloat(selection.col) * cellWidth,
+                y: CGFloat(selection.row) * cellHeight,
+                width: CGFloat(selection.colSpan) * cellWidth,
+                height: CGFloat(selection.rowSpan) * cellHeight
+            )
+            selectedRect = rect
             NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
-            selection.fill()
+            rect.fill()
+            NSColor.white.withAlphaComponent(0.8).setStroke()
+            let border = NSBezierPath(rect: rect.insetBy(dx: 1, dy: 1))
+            border.lineWidth = 2
+            border.stroke()
         }
 
         NSColor.white.withAlphaComponent(0.3).setStroke()
@@ -419,12 +518,67 @@ private final class QuickGridView: NSView {
         }
         path.stroke()
 
-        let text = "Drag across the grid to place the window  ·  Esc to cancel" as NSString
+        if let selection, let rect = selectedRect {
+            drawReadout(for: selection, inside: rect)
+        }
+
+        let text = "Drag or use Arrows (⇧ resize · ⏎ apply · Hold ⌘ to save · Esc cancel)" as NSString
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 18, weight: .medium), .foregroundColor: NSColor.white,
+            .font: NSFont.systemFont(ofSize: 16, weight: .medium),
+            .foregroundColor: NSColor.white,
         ]
         let size = text.size(withAttributes: attributes)
-        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: 24), withAttributes: attributes)
+        let pillRect = NSRect(x: (bounds.width - size.width) / 2 - 14, y: 18, width: size.width + 28, height: size.height + 12)
+        NSColor.black.withAlphaComponent(0.6).setFill()
+        NSBezierPath(roundedRect: pillRect, xRadius: 10, yRadius: 10).fill()
+        text.draw(at: NSPoint(x: pillRect.minX + 14, y: pillRect.minY + 6), withAttributes: attributes)
+    }
+
+    private func drawReadout(for selection: QuickGridSelection, inside rect: NSRect) {
+        let info = selection.readout(cols: cols, rows: rows, screenSize: bounds.size)
+        let pctStr = info.percentText as NSString
+        let pxStr = info.pixelText as NSString
+        let saveStr = "⌘ Release to save as Custom Layout" as NSString
+
+        let pctAttr: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 18, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        let pxAttr: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.85),
+        ]
+        let saveAttr: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.systemYellow,
+        ]
+
+        let pctSize = pctStr.size(withAttributes: pctAttr)
+        let pxSize = pxStr.size(withAttributes: pxAttr)
+        let saveSize = commandHeld ? saveStr.size(withAttributes: saveAttr) : .zero
+
+        let contentWidth = max(pctSize.width, max(pxSize.width, saveSize.width))
+        let contentHeight = pctSize.height + 4 + pxSize.height + (commandHeld ? 6 + saveSize.height : 0)
+        let padX: CGFloat = 16
+        let padY: CGFloat = 10
+        let boxW = contentWidth + padX * 2
+        let boxH = contentHeight + padY * 2
+
+        let boxX = min(max(rect.midX - boxW / 2, 12), bounds.width - boxW - 12)
+        let boxY = min(max(rect.midY - boxH / 2, 60), bounds.height - boxH - 12)
+        let boxRect = NSRect(x: boxX, y: boxY, width: boxW, height: boxH)
+
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        NSBezierPath(roundedRect: boxRect, xRadius: 12, yRadius: 12).fill()
+
+        var y = boxRect.minY + padY
+        pctStr.draw(at: NSPoint(x: boxRect.midX - pctSize.width / 2, y: y), withAttributes: pctAttr)
+        y += pctSize.height + 4
+        pxStr.draw(at: NSPoint(x: boxRect.midX - pxSize.width / 2, y: y), withAttributes: pxAttr)
+        if commandHeld {
+            y += pxSize.height + 6
+            saveStr.draw(at: NSPoint(x: boxRect.midX - saveSize.width / 2, y: y), withAttributes: saveAttr)
+        }
     }
 }
 
@@ -448,8 +602,8 @@ final class QuickLayoutController {
         let view = QuickGridView()
         view.cols = max(settings.quickCols, 1)
         view.rows = max(settings.quickRows, 1)
-        view.onFinish = { [weak self] cells in
-            MainActor.assumeIsolated { self?.finish(cells, target: target) }
+        view.onFinish = { [weak self] cells, saveAsCustom in
+            MainActor.assumeIsolated { self?.finish(cells, saveAsCustom: saveAsCustom, target: target) }
         }
 
         let overlay = OverlayPanel(contentRect: screen.visibleFrame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -466,7 +620,7 @@ final class QuickLayoutController {
         overlay.makeFirstResponder(view)
     }
 
-    private func finish(_ cells: GridCells?, target: (pid: pid_t, window: AXUIElement)) {
+    private func finish(_ cells: GridCells?, saveAsCustom: Bool, target: (pid: pid_t, window: AXUIElement)) {
         panel?.orderOut(nil)
         panel = nil
         NSRunningApplication(processIdentifier: target.pid)?.activate()
@@ -474,6 +628,18 @@ final class QuickLayoutController {
         let layout = Layout(name: "Quick Layout", grid: cells)
         if let error = WindowEngine.apply(layout, to: target.window, gutter: store.settings.gutter) {
             onError?(error)
+            return
+        }
+        if saveAsCustom {
+            let wPct = Int((Double(cells.colSpan) / Double(max(cells.cols, 1)) * 100).rounded())
+            let hPct = Int((Double(cells.rowSpan) / Double(max(cells.rows, 1)) * 100).rounded())
+            let saved = Layout(
+                id: UUID().uuidString,
+                name: "Grid \(cells.colSpan)×\(cells.rowSpan) (\(wPct)×\(hPct)%)",
+                grid: cells
+            )
+            store.settings.customLayouts.append(saved)
+            HUDToast.shared.show("Saved custom layout", subtitle: saved.name, style: .success)
         }
     }
 }

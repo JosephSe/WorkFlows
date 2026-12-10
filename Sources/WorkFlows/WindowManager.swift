@@ -64,6 +64,13 @@ final class WindowManager: ObservableObject {
             AppDelegate.runner.run(workflow)
             return nil
         }
+        if action.hasPrefix("volume:") {
+            let raw = String(action.dropFirst("volume:".count))
+            guard let parsed = Int(raw) else { return "invalid volume" }
+            let level = max(0, min(100, parsed))
+            let result = await Shell.run("/usr/bin/osascript", ["-e", "set volume output volume \(level)"])
+            return result.ok ? nil : (result.output.isEmpty ? "failed to set volume" : result.output)
+        }
         return await run(action)
     }
 

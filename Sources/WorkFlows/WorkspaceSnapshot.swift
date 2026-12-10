@@ -90,9 +90,8 @@ enum WorkspaceSnapshot {
 
         for window in sorted {
             let layout = resolveLayout(for: window, existing: existingLayouts, created: &created)
-            steps.append(Step(kind: .openApp, primary: window.appName))
             steps.append(Step(
-                kind: .arrangeWindow,
+                kind: .openAndArrangeApp,
                 primary: window.appName,
                 secondary: layout.id,
                 amount: Double(window.display)

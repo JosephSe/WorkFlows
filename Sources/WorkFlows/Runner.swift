@@ -19,6 +19,12 @@ enum StepExecutor {
             guard !primary.isEmpty else { return notConfigured }
             return outcome(await Shell.run("/usr/bin/open", ["-a", primary]))
 
+        case .openAndArrangeApp:
+            guard !primary.isEmpty, !step.secondary.isEmpty else { return notConfigured }
+            let openRes = await Shell.run("/usr/bin/open", ["-a", primary])
+            guard openRes.ok else { return outcome(openRes) }
+            return await WindowSteps.arrange(step)
+
         case .quitApp:
             guard !primary.isEmpty else { return notConfigured }
             return await quitApp(named: primary)
@@ -181,6 +187,25 @@ final class Runner: ObservableObject {
 
     var isRunning: Bool { runningName != nil }
 
+    static func executionBatches(for steps: [Step], parallel: Bool) -> [[Step]] {
+        guard parallel else { return steps.map { [$0] } }
+        var batches: [[Step]] = []
+        var current: [Step] = []
+        for step in steps {
+            if step.kind == .wait {
+                if !current.isEmpty {
+                    batches.append(current)
+                    current = []
+                }
+                batches.append([step])
+            } else {
+                current.append(step)
+            }
+        }
+        if !current.isEmpty { batches.append(current) }
+        return batches
+    }
+
     /// `onFinish` runs after the last step and the completion notification, or right away if nothing runs.
     func run(_ workflow: Workflow, onFinish: (() -> Void)? = nil) {
         guard !isRunning, testingStepID == nil else { return }
@@ -197,31 +222,76 @@ final class Runner: ObservableObject {
         stepStatuses = [:]
         log = [LogLine(level: .info, text: "Running “\(workflow.name)”")]
 
+        let batches = Self.executionBatches(for: steps, parallel: workflow.runInParallel)
+        let executor = executeStep
+
         task = Task {
             var failures = 0
-            for (index, step) in steps.enumerated() {
+            var completedCount = 0
+            let layouts = AppDelegate.windows.store.allLayouts
+
+            for batch in batches {
                 if Task.isCancelled { break }
-                let stepSummary = step.summary(layouts: AppDelegate.windows.store.allLayouts)
-                stepStatuses[step.id] = .running
-                showToast(
-                    "Running “\(workflow.name)” (\(index + 1)/\(steps.count))",
-                    subtitle: stepSummary,
-                    style: .loading,
-                    duration: nil
-                )
-                let outcome = if let executeStep {
-                    await executeStep(step)
+                if batch.count == 1, let step = batch.first {
+                    let stepSummary = step.summary(layouts: layouts)
+                    stepStatuses[step.id] = .running
+                    showToast(
+                        "Running “\(workflow.name)” (\(completedCount + 1)/\(steps.count))",
+                        subtitle: stepSummary,
+                        style: .loading,
+                        duration: nil
+                    )
+                    let outcome = if let executor {
+                        await executor(step)
+                    } else {
+                        await StepExecutor.execute(step)
+                    }
+                    completedCount += 1
+                    switch outcome {
+                    case .ok:
+                        stepStatuses[step.id] = .ok
+                        log.append(LogLine(level: .ok, text: stepSummary))
+                    case .failed(let reason):
+                        failures += 1
+                        stepStatuses[step.id] = .failed(reason)
+                        log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
+                    }
                 } else {
-                    await StepExecutor.execute(step)
-                }
-                switch outcome {
-                case .ok:
-                    stepStatuses[step.id] = .ok
-                    log.append(LogLine(level: .ok, text: stepSummary))
-                case .failed(let reason):
-                    failures += 1
-                    stepStatuses[step.id] = .failed(reason)
-                    log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
+                    for step in batch {
+                        stepStatuses[step.id] = .running
+                    }
+                    showToast(
+                        "Running “\(workflow.name)” (\(batch.count) steps in parallel)",
+                        subtitle: nil,
+                        style: .loading,
+                        duration: nil
+                    )
+                    let summaries = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0.summary(layouts: layouts)) })
+                    await withTaskGroup(of: (Step.ID, String, StepOutcome).self) { group in
+                        for step in batch {
+                            let stepSummary = summaries[step.id] ?? step.summary
+                            group.addTask {
+                                let outcome = if let executor {
+                                    await executor(step)
+                                } else {
+                                    await StepExecutor.execute(step)
+                                }
+                                return (step.id, stepSummary, outcome)
+                            }
+                        }
+                        for await (stepID, stepSummary, outcome) in group {
+                            completedCount += 1
+                            switch outcome {
+                            case .ok:
+                                stepStatuses[stepID] = .ok
+                                log.append(LogLine(level: .ok, text: stepSummary))
+                            case .failed(let reason):
+                                failures += 1
+                                stepStatuses[stepID] = .failed(reason)
+                                log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
+                            }
+                        }
+                    }
                 }
             }
 

@@ -99,7 +99,8 @@ final class Store: ObservableObject {
         var changed = false
         for wi in updated.indices {
             for si in updated[wi].steps.indices
-            where updated[wi].steps[si].kind == .arrangeWindow && updated[wi].steps[si].secondary == id {
+            where (updated[wi].steps[si].kind == .arrangeWindow || updated[wi].steps[si].kind == .openAndArrangeApp)
+                && updated[wi].steps[si].secondary == id {
                 updated[wi].steps[si].secondary = ""
                 changed = true
             }

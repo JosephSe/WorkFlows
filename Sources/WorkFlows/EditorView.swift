@@ -77,12 +77,20 @@ struct EditorView: View {
 
                 List(selection: $selection) {
                     ForEach(store.workflows) { workflow in
-                        Label(workflow.name, systemImage: workflow.symbol)
-                            .tag(workflow.id)
-                            .contextMenu {
-                                Button("Duplicate") { duplicate(workflow) }
-                                Button("Delete", role: .destructive) { delete(workflow) }
+                        HStack {
+                            Label(workflow.name, systemImage: workflow.symbol)
+                            Spacer()
+                            if workflow.triggers.contains(where: \.isEnabled) {
+                                Image(systemName: "clock.badge.checkmark")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
+                        }
+                        .tag(workflow.id)
+                        .contextMenu {
+                            Button("Duplicate") { duplicate(workflow) }
+                            Button("Delete", role: .destructive) { delete(workflow) }
+                        }
                     }
                     .onMove { store.workflows.move(fromOffsets: $0, toOffset: $1) }
                 }
@@ -163,10 +171,13 @@ struct EditorView: View {
 struct WorkflowDetail: View {
     @Binding var workflow: Workflow
     @EnvironmentObject private var runner: Runner
+    @State private var showTriggers = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            Divider()
+            triggersSection
             Divider()
 
             List {
@@ -194,7 +205,9 @@ struct WorkflowDetail: View {
                 }
                 .fixedSize()
                 Spacer()
-                Text("Steps run top to bottom. Drag to reorder.")
+                Text(workflow.runInParallel
+                     ? "Independent steps run concurrently; Wait steps act as barriers."
+                     : "Steps run top to bottom. Drag to reorder.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -202,6 +215,87 @@ struct WorkflowDetail: View {
 
             Divider()
             LogView()
+        }
+    }
+
+    private var triggersSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showTriggers.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showTriggers ? "chevron.down" : "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Label("Triggers", systemImage: "clock.badge.checkmark")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+                .buttonStyle(.plain)
+
+                let enabledTriggers = workflow.triggers.filter(\.isEnabled)
+                if !enabledTriggers.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(enabledTriggers) { trigger in
+                                Text(trigger.summary)
+                                    .font(.caption2)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                            }
+                        }
+                    }
+                } else {
+                    Text("None")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Menu {
+                    ForEach(TriggerKind.allCases) { kind in
+                        Button {
+                            workflow.triggers.append(WorkflowTrigger(kind: kind))
+                            showTriggers = true
+                        } label: {
+                            Label(kind.title, systemImage: kind.symbol)
+                        }
+                    }
+                } label: {
+                    Label("Add Trigger", systemImage: "plus")
+                        .font(.caption)
+                }
+                .fixedSize()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.04))
+
+            if showTriggers {
+                if workflow.triggers.isEmpty {
+                    Text("No triggers configured. Add one to run automatically on display changes, Wi-Fi networks, Bluetooth devices, or a schedule.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach($workflow.triggers) { $trigger in
+                            TriggerRow(trigger: $trigger) {
+                                workflow.triggers.removeAll { $0.id == trigger.id }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+                }
+            }
         }
     }
 
@@ -220,6 +314,11 @@ struct WorkflowDetail: View {
             TextField("Workflow name", text: $workflow.name)
                 .textFieldStyle(.plain)
                 .font(.title2.bold())
+
+            Toggle("Parallel", isOn: $workflow.runInParallel)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .help("Run independent steps concurrently (Wait steps act as barriers)")
 
             if runner.isRunning {
                 if runner.runningWorkflowID == workflow.id {
@@ -336,6 +435,26 @@ struct StepRow: View {
                 Button("Choose…") {
                     if let name = chooseAppName() { step.primary = name }
                 }
+            }
+
+        case .openAndArrangeApp:
+            HStack {
+                TextField("App name, e.g. Slack", text: $step.primary)
+                Button("Choose…") {
+                    if let name = chooseAppName() { step.primary = name }
+                }
+                ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { step.primary = $0.value }
+            }
+            HStack {
+                VisualLayoutPicker(selection: $step.secondary, appNameHint: step.primary)
+                    .frame(maxWidth: 260)
+                Picker("Display", selection: $step.amount) {
+                    Text("Window's own display").tag(0.0)
+                    ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
+                        Text("\(index + 1): \(screen.localizedName)").tag(Double(index + 1))
+                    }
+                }
+                .frame(maxWidth: 320)
             }
 
         case .quitApp:
@@ -520,4 +639,109 @@ private func chooseAppName() -> String? {
     panel.allowsMultipleSelection = false
     guard panel.runModal() == .OK, let url = panel.url else { return nil }
     return url.deletingPathExtension().lastPathComponent
+}
+
+private struct TriggerRow: View {
+    @Binding var trigger: WorkflowTrigger
+    var onDelete: () -> Void
+
+    private static let weekdayLabels: [(day: Int, label: String)] = [
+        (1, "S"), (2, "M"), (3, "T"), (4, "W"), (5, "T"), (6, "F"), (7, "S"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Toggle("Enabled", isOn: $trigger.isEnabled)
+                .labelsHidden()
+            Image(systemName: trigger.kind.symbol)
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
+
+            switch trigger.kind {
+            case .displayCount:
+                Picker("Displays", selection: $trigger.displayCount) {
+                    Text("1 display (Laptop)").tag(1)
+                    Text("2+ displays").tag(2)
+                    Text("3+ displays").tag(3)
+                }
+                .frame(maxWidth: 220)
+
+            case .wifiSSID:
+                TextField("Network name (SSID)", text: $trigger.ssid)
+                    .frame(maxWidth: 220)
+                Button("Use Current") {
+                    if let ssid = TriggerManager.currentWiFiSSID(), !ssid.isEmpty {
+                        trigger.ssid = ssid
+                    }
+                }
+                .controlSize(.small)
+
+            case .bluetoothDevice:
+                TextField("Device name or address", text: $trigger.bluetoothDevice)
+                    .frame(maxWidth: 220)
+                ChoiceMenu(title: "Paired devices", loader: Discovery.pairedBluetoothDevices) { choice in
+                    trigger.bluetoothDevice = choice.label.isEmpty ? choice.value : choice.label
+                }
+
+            case .schedule:
+                DatePicker("Time", selection: scheduleDateBinding, displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                HStack(spacing: 3) {
+                    ForEach(Self.weekdayLabels, id: \.day) { item in
+                        let selected = trigger.weekdays.contains(item.day)
+                        Button {
+                            toggleWeekday(item.day)
+                        } label: {
+                            Text(item.label)
+                                .font(.caption2.bold())
+                                .frame(width: 20, height: 20)
+                                .background(selected ? Color.accentColor : Color.secondary.opacity(0.15), in: Circle())
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if trigger.weekdays.isEmpty {
+                        Text("Daily")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 4)
+                    }
+                }
+            }
+
+            Spacer()
+
+            Button(role: .destructive, action: onDelete) {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove trigger")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .opacity(trigger.isEnabled ? 1 : 0.55)
+    }
+
+    private var scheduleDateBinding: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(bySettingHour: trigger.hour, minute: trigger.minute, second: 0, of: Date()) ?? Date()
+            },
+            set: { date in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+                trigger.hour = c.hour ?? 9
+                trigger.minute = c.minute ?? 0
+            }
+        )
+    }
+
+    private func toggleWeekday(_ day: Int) {
+        if let idx = trigger.weekdays.firstIndex(of: day) {
+            trigger.weekdays.remove(at: idx)
+        } else {
+            trigger.weekdays.append(day)
+            trigger.weekdays.sort()
+        }
+    }
 }
