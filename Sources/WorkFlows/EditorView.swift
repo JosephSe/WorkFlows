@@ -11,40 +11,104 @@ struct EditorView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var windowStore: WindowStore
     @State private var selection: Workflow.ID?
+    @State private var showTemplates = false
+    @AppStorage("hasSeenOnboarding") private var hasSeenOnboarding = false
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(store.workflows) { workflow in
-                    Label(workflow.name, systemImage: workflow.symbol)
-                        .tag(workflow.id)
-                        .contextMenu {
-                            Button("Duplicate") { duplicate(workflow) }
-                            Button("Delete", role: .destructive) { delete(workflow) }
-                        }
-                }
-                .onMove { store.workflows.move(fromOffsets: $0, toOffset: $1) }
-            }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 220)
-            .toolbar {
-                ToolbarItem {
+        HSplitView {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("Workflows")
+                        .font(.headline)
+                    Spacer()
                     Button {
                         Task { await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) }
                     } label: {
-                        Label("Snapshot Workspace", systemImage: "camera.viewfinder")
+                        Image(systemName: "camera.viewfinder")
                     }
-                    .help("Create a workflow from your currently open windows")
+                    .buttonStyle(.borderless)
+                    .help("Snapshot Current Workspace")
+
+                    Menu {
+                        Button("New Blank Workflow") { add() }
+                        Button("From Template…") { showTemplates = true }
+                        Divider()
+                        Button("Snapshot Current Workspace") {
+                            Task { await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) }
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("New Workflow")
                 }
-                ToolbarItem {
-                    Button(action: add) { Label("New Workflow", systemImage: "plus") }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                Divider()
+
+                if !hasSeenOnboarding {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Quick Start", systemImage: "sparkles")
+                            .font(.caption.bold())
+                        Text("Start with a ready-made template or check permissions.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Button("Browse Templates") {
+                                hasSeenOnboarding = true
+                                showTemplates = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            Button("Dismiss") {
+                                hasSeenOnboarding = true
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.accentColor.opacity(0.08))
+                    Divider()
+                }
+
+                List(selection: $selection) {
+                    ForEach(store.workflows) { workflow in
+                        Label(workflow.name, systemImage: workflow.symbol)
+                            .tag(workflow.id)
+                            .contextMenu {
+                                Button("Duplicate") { duplicate(workflow) }
+                                Button("Delete", role: .destructive) { delete(workflow) }
+                            }
+                    }
+                    .onMove { store.workflows.move(fromOffsets: $0, toOffset: $1) }
                 }
             }
-        } detail: {
-            if let id = selection, store.workflows.contains(where: { $0.id == id }) {
-                WorkflowDetail(workflow: binding(for: id))
-                    .id(id)
-            } else {
-                ContentUnavailableView("Select a workflow", systemImage: "bolt.circle")
+            .frame(minWidth: 200, idealWidth: 230, maxWidth: 280)
+
+            Group {
+                if let id = selection, store.workflows.contains(where: { $0.id == id }) {
+                    WorkflowDetail(workflow: binding(for: id))
+                        .id(id)
+                } else {
+                    ContentUnavailableView {
+                        Label("Select a workflow", systemImage: "bolt.circle")
+                    } description: {
+                        Text("Pick a workflow on the left or create one from a template.")
+                    } actions: {
+                        Button("Browse Templates") { showTemplates = true }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .sheet(isPresented: $showTemplates) {
+            TemplateGallerySheet { id in
+                selection = id
+                hasSeenOnboarding = true
             }
         }
         .onAppear {
@@ -336,13 +400,8 @@ struct StepRow: View {
                 ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { step.primary = $0.value }
             }
             HStack {
-                Picker("Layout", selection: $step.secondary) {
-                    if step.secondary.isEmpty || windowStore.layout(id: step.secondary) == nil {
-                        Text(step.secondary.isEmpty ? "Choose…" : "Missing layout").tag(step.secondary)
-                    }
-                    ForEach(windowStore.allLayouts) { Text($0.name).tag($0.id) }
-                }
-                .frame(maxWidth: 260)
+                VisualLayoutPicker(selection: $step.secondary, appNameHint: step.primary)
+                    .frame(maxWidth: 260)
                 Picker("Display", selection: $step.amount) {
                     Text("Window's own display").tag(0.0)
                     ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in

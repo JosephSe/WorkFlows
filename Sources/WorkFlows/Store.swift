@@ -1,6 +1,33 @@
 import Foundation
 import ServiceManagement
 
+enum AppSection: String, CaseIterable, Identifiable {
+    case workflows, layouts, autoLayout, shortcuts, remote, general
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .workflows: "Workflows"
+        case .layouts: "Layouts & Groups"
+        case .autoLayout: "Auto Layout"
+        case .shortcuts: "Shortcuts"
+        case .remote: "Remote"
+        case .general: "General"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .workflows: "bolt.circle"
+        case .layouts: "rectangle.split.2x2"
+        case .autoLayout: "rectangle.3.group"
+        case .shortcuts: "keyboard"
+        case .remote: "iphone.gen3"
+        case .general: "gearshape"
+        }
+    }
+}
+
 /// Workflows persisted as JSON at ~/Library/Application Support/WorkFlows/workflows.json
 @MainActor
 final class Store: ObservableObject {
@@ -8,6 +35,7 @@ final class Store: ObservableObject {
         didSet { scheduleSave() }
     }
     @Published var pendingSelection: Workflow.ID?
+    @Published var selectedSection: AppSection = .workflows
 
     private let fileURL: URL
     private var saveTask: Task<Void, Never>?

@@ -231,4 +231,44 @@ enum WorkspaceSnapshot {
         )
         return windows.count
     }
+
+    @MainActor
+    @discardableResult
+    static func captureLayoutFromWindow(appName: String, windowStore: WindowStore) -> Layout? {
+        guard WindowEngine.isTrusted else {
+            WindowEngine.requestTrust()
+            HUDToast.shared.show(
+                "Accessibility access required",
+                subtitle: "Enable WorkFlows in System Settings → Accessibility",
+                style: .error,
+                duration: 3.2
+            )
+            return nil
+        }
+
+        let windows = captureOpenWindows()
+        let trimmed = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let match: CapturedWindow? = if trimmed.isEmpty {
+            windows.first
+        } else {
+            windows.first { $0.appName.caseInsensitiveCompare(trimmed) == .orderedSame }
+        }
+
+        guard let window = match else {
+            HUDToast.shared.show(
+                "No matching window found",
+                subtitle: trimmed.isEmpty ? "Open a window first" : "Open “\(trimmed)” first",
+                style: .error
+            )
+            return nil
+        }
+
+        var created: [Layout] = []
+        let layout = resolveLayout(for: window, existing: windowStore.allLayouts, created: &created)
+        if !created.isEmpty {
+            windowStore.settings.customLayouts.append(contentsOf: created)
+        }
+        HUDToast.shared.show("Selected layout “\(layout.name)”", style: .success)
+        return layout
+    }
 }

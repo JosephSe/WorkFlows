@@ -19,7 +19,7 @@ struct WindowManagerView: View {
 
 // MARK: - General
 
-private struct GeneralTab: View {
+struct GeneralTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var accessibility = WindowEngine.isTrusted
     @State private var screenRecording = WindowCapture.isAllowed
@@ -131,7 +131,7 @@ struct LayoutPreview: View {
     }
 }
 
-private struct LayoutsTab: View {
+struct LayoutsTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var selection: String?
 
@@ -376,7 +376,7 @@ private struct GridPicker: View {
 
 // MARK: - Groups
 
-private struct GroupsTab: View {
+struct GroupsTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var selection: String?
 
@@ -506,7 +506,7 @@ private struct GroupsTab: View {
 
 // MARK: - Shortcuts
 
-private struct ShortcutsTab: View {
+struct ShortcutsTab: View {
     @EnvironmentObject private var store: WindowStore
 
     var body: some View {
@@ -546,7 +546,7 @@ private struct ShortcutsTab: View {
 
 // MARK: - Auto Layout
 
-private struct AutoLayoutTab: View {
+struct AutoLayoutTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var screens: [NSScreen] = NSScreen.screens
 
@@ -562,11 +562,8 @@ private struct AutoLayoutTab: View {
                         Toggle("", isOn: $rule.isEnabled).labelsHidden()
                         TextField("App name", text: $rule.appName).frame(width: 150)
                         ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { rule.appName = $0.value }
-                        Picker("", selection: $rule.layoutID) {
-                            ForEach(store.allLayouts) { Text($0.name).tag($0.id) }
-                        }
-                        .labelsHidden()
-                        .frame(width: 160)
+                        VisualLayoutPicker(selection: $rule.layoutID, appNameHint: rule.appName)
+                            .frame(width: 175, alignment: .leading)
                         Picker("", selection: $rule.display) {
                             Text("Its own display").tag(0)
                             ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
@@ -605,7 +602,7 @@ private struct AutoLayoutTab: View {
 
 // MARK: - Remote
 
-private struct RemoteTab: View {
+struct RemoteTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var copied = false
     @State private var qrImage: NSImage?

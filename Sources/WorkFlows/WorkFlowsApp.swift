@@ -72,124 +72,27 @@ struct WorkFlowsApp: App {
     @StateObject private var windows = AppDelegate.windows
     @StateObject private var windowStore = AppDelegate.windows.store
     @StateObject private var loginItem = LoginItem()
-    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         MenuBarExtra {
-            ForEach(store.workflows) { workflow in
-                Button {
-                    runner.run(workflow)
-                } label: {
-                    Label(workflow.name, systemImage: workflow.symbol)
-                }
-                .disabled(runner.isRunning)
-            }
-
-            Divider()
-
-            windowMenu
-
-            Divider()
-
-            if let name = runner.runningName {
-                Text("Running “\(name)”…")
-                Button("Cancel") { runner.cancel() }
-            } else if let summary = runner.lastSummary {
-                Text(summary)
-            }
-
-            Divider()
-
-            Button("Snapshot Current Workspace") {
-                Task {
-                    if await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) != nil {
-                        openWindow(id: "editor")
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
-                }
-            }
-            Button("Edit Workflows…") {
-                openWindow(id: "editor")
-                NSApp.activate(ignoringOtherApps: true)
-            }
-            .keyboardShortcut(",")
-
-            Toggle("Launch at Login", isOn: Binding(
-                get: { loginItem.isEnabled },
-                set: { loginItem.set($0) }
-            ))
-            if let error = loginItem.errorMessage {
-                Text(error)
-            }
-
-            Divider()
-
-            Button("Quit WorkFlows") { NSApplication.shared.terminate(nil) }
-                .keyboardShortcut("q")
+            MenuBarPopoverView(loginItem: loginItem)
+                .environmentObject(store)
+                .environmentObject(runner)
+                .environmentObject(windows)
+                .environmentObject(windowStore)
         } label: {
             Image(systemName: runner.isRunning ? "hourglass.circle.fill" : "bolt.circle.fill")
         }
+        .menuBarExtraStyle(.window)
 
-        Window("WorkFlows", id: "editor") {
-            EditorView()
+        Window("WorkFlows", id: "main") {
+            MainWindowView()
                 .environmentObject(store)
                 .environmentObject(runner)
                 .environmentObject(windowStore)
-                .frame(minWidth: 820, minHeight: 560)
+                .environmentObject(windows)
+                .frame(minWidth: 940, minHeight: 600)
         }
-        .defaultSize(width: 920, height: 640)
-
-        Window("Window Manager", id: "windows") {
-            WindowManagerView()
-                .environmentObject(windowStore)
-        }
-        .defaultSize(width: 860, height: 620)
-    }
-
-    @ViewBuilder
-    private var windowMenu: some View {
-        Menu("Windows") {
-            if !WindowEngine.isTrusted {
-                Button("Allow Accessibility Access…") { WindowEngine.requestTrust() }
-                Divider()
-            }
-
-            Menu("Layout Window") {
-                ForEach(windowStore.panelLayouts(for: windowStore.settings.viewMode)) { layout in
-                    Button(layout.name) { windows.perform(ActionID.layout(layout.id)) }
-                }
-            }
-            Menu("Move Window") {
-                ForEach(QuickPosition.allCases) { position in
-                    Button(position.title) { windows.perform(ActionID.position(position)) }
-                }
-            }
-            Button("Quick Layout…") { windows.perform(ActionID.quickLayout) }
-            Button("Undo Last Move") { windows.perform(ActionID.undoMove) }
-
-            Menu("Capture Window") {
-                Button("Save to Desktop") { windows.perform(ActionID.captureDesktop) }
-                Button("Copy to Clipboard") { windows.perform(ActionID.captureClipboard) }
-            }
-
-            Divider()
-
-            Toggle("Layout Panel When Dragging", isOn: $windowStore.settings.dragEnabled)
-            Picker("Panel Style", selection: $windowStore.settings.viewMode) {
-                ForEach(ViewMode.allCases) { Text($0.title).tag($0) }
-            }
-            Toggle("Auto Layout", isOn: $windowStore.settings.autoLayoutEnabled)
-            Button("Apply Auto Layout Now") { windows.perform(ActionID.autoLayout) }
-
-            Divider()
-
-            Button("Window Manager…") {
-                openWindow(id: "windows")
-                NSApp.activate(ignoringOtherApps: true)
-            }
-        }
-        if let message = windows.status {
-            Text(message)
-        }
+        .defaultSize(width: 1040, height: 680)
     }
 }

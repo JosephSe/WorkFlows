@@ -485,3 +485,45 @@ struct RunnerStepStatusTests {
         #expect(runner.isRunning == false)
     }
 }
+
+@Suite("Workflow Templates")
+struct WorkflowTemplatesTests {
+    @Test func catalogHasThreeUniqueTemplates() {
+        #expect(WorkflowTemplates.all.count == 3)
+        let ids = Set(WorkflowTemplates.all.map(\.id))
+        #expect(ids.count == 3)
+    }
+
+    @Test func materializeEnablesOrDisablesDetectedDevices() {
+        let deepWork = WorkflowTemplates.all[0]
+
+        let configured = WorkflowTemplates.materialize(
+            deepWork,
+            audioOutput: "AirPods Pro",
+            bluetoothDevice: Choice(label: "AirPods Pro", value: "aa-bb-cc-dd-ee-ff")
+        )
+        let audioOn = configured.steps.first { $0.kind == .audioOutput }
+        let btOn = configured.steps.first { $0.kind == .bluetoothConnect }
+        #expect(audioOn?.isEnabled == true)
+        #expect(audioOn?.primary == "AirPods Pro")
+        #expect(btOn?.isEnabled == true)
+        #expect(btOn?.primary == "aa-bb-cc-dd-ee-ff")
+
+        let unconfigured = WorkflowTemplates.materialize(deepWork, audioOutput: nil, bluetoothDevice: nil)
+        let audioOff = unconfigured.steps.first { $0.kind == .audioOutput }
+        let btOff = unconfigured.steps.first { $0.kind == .bluetoothConnect }
+        #expect(audioOff?.isEnabled == false)
+        #expect(btOff?.isEnabled == false)
+    }
+}
+
+@Suite("App Sections")
+struct AppSectionTests {
+    @Test func sectionsHaveSixEntriesWithTitlesAndSymbols() {
+        #expect(AppSection.allCases.count == 6)
+        for section in AppSection.allCases {
+            #expect(!section.title.isEmpty)
+            #expect(!section.symbol.isEmpty)
+        }
+    }
+}
