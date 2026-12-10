@@ -2,6 +2,7 @@ import Foundation
 
 enum StepKind: String, Codable, CaseIterable, Identifiable {
     case openApp, quitApp, disconnectVPN, openURL, bluetoothConnect, audioOutput, setVolume, runShortcut, runShell, wait
+    case arrangeWindow, moveWindow, captureWindow, applyAutoLayout
 
     var id: String { rawValue }
 
@@ -17,6 +18,10 @@ enum StepKind: String, Codable, CaseIterable, Identifiable {
         case .runShortcut: "Run Shortcut"
         case .runShell: "Run Shell Command"
         case .wait: "Wait"
+        case .arrangeWindow: "Arrange Window"
+        case .moveWindow: "Move Window"
+        case .captureWindow: "Capture Window"
+        case .applyAutoLayout: "Apply Auto Layout"
         }
     }
 
@@ -32,6 +37,10 @@ enum StepKind: String, Codable, CaseIterable, Identifiable {
         case .runShortcut: "wand.and.stars"
         case .runShell: "terminal"
         case .wait: "hourglass"
+        case .arrangeWindow: "rectangle.split.2x1"
+        case .moveWindow: "arrow.up.left.and.arrow.down.right"
+        case .captureWindow: "camera.viewfinder"
+        case .applyAutoLayout: "rectangle.3.group"
         }
     }
 
@@ -42,6 +51,10 @@ enum StepKind: String, Codable, CaseIterable, Identifiable {
         case .bluetoothConnect: "Needs blueutil: brew install blueutil"
         case .audioOutput: "Needs switchaudio-osx: brew install switchaudio-osx. Retries for ~18s while the speaker connects."
         case .runShortcut: "For Focus / Do Not Disturb, make a Shortcut with the “Set Focus” action and pick it here."
+        case .arrangeWindow: "Waits up to 20s for the app's window, then places it with a layout. Put it after the Open App step. Needs Accessibility access."
+        case .moveWindow: "Moves the app's window to an edge, corner or the centre without resizing it. Needs Accessibility access."
+        case .captureWindow: "Saves a picture of the app's window to the Desktop or the clipboard. Leave the app blank for the window you were last using. Needs Screen Recording access."
+        case .applyAutoLayout: "Applies every Auto Layout rule to the windows that are open right now."
         default: nil
         }
     }
@@ -57,6 +70,10 @@ enum StepKind: String, Codable, CaseIterable, Identifiable {
 ///   runShortcut      primary = shortcut name
 ///   runShell         primary = command (run with zsh -lc)
 ///   wait             amount  = seconds
+///   arrangeWindow    primary = app name, secondary = layout id, amount = display (0 = the window's own display)
+///   moveWindow       primary = app name, secondary = QuickPosition raw value
+///   captureWindow    primary = app name ("" = last used window), secondary = "desktop" or "clipboard"
+///   applyAutoLayout  (no fields)
 struct Step: Identifiable, Codable, Hashable {
     var id = UUID()
     var kind: StepKind
@@ -69,8 +86,16 @@ struct Step: Identifiable, Codable, Hashable {
         switch kind {
         case .wait: Step(kind: kind, amount: 5)
         case .setVolume: Step(kind: kind, amount: 30)
+        case .arrangeWindow: Step(kind: kind, secondary: BuiltInLayouts.prefix + "left-half")
+        case .moveWindow: Step(kind: kind, secondary: QuickPosition.center.rawValue)
+        case .captureWindow: Step(kind: kind, secondary: CaptureDestination.desktop.rawValue)
         default: Step(kind: kind)
         }
+    }
+
+    private var layoutName: String {
+        let layouts = BuiltInLayouts.all
+        return layouts.first { $0.id == secondary }?.name ?? (secondary.hasPrefix(BuiltInLayouts.prefix) ? secondary : "custom layout")
     }
 
     var summary: String {
@@ -85,6 +110,10 @@ struct Step: Identifiable, Codable, Hashable {
         case .runShortcut: "Shortcut “\(primary)”"
         case .runShell: "Shell: \(primary.prefix(40))"
         case .wait: "Wait \(Int(amount))s"
+        case .arrangeWindow: "Arrange \(primary) → \(layoutName)"
+        case .moveWindow: "Move \(primary) → \(QuickPosition(rawValue: secondary)?.title ?? secondary)"
+        case .captureWindow: "Capture \(primary.isEmpty ? "last used window" : primary) → \(secondary == "clipboard" ? "clipboard" : "Desktop")"
+        case .applyAutoLayout: "Apply Auto Layout"
         }
     }
 }
@@ -109,6 +138,8 @@ struct Workflow: Identifiable, Codable, Hashable {
             Step(kind: .openURL, primary: "https://outlook.office.com/mail", secondary: "Microsoft Edge"),
             Step(kind: .openApp, primary: "Microsoft Teams"),
             Step(kind: .openApp, primary: "Slack"),
+            Step(kind: .arrangeWindow, isEnabled: false, primary: "Microsoft Teams", secondary: BuiltInLayouts.prefix + "left-half"),
+            Step(kind: .arrangeWindow, isEnabled: false, primary: "Slack", secondary: BuiltInLayouts.prefix + "right-half"),
             Step(kind: .bluetoothConnect, isEnabled: false),
             Step(kind: .audioOutput, isEnabled: false),
             Step(kind: .setVolume, amount: 30),

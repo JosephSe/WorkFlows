@@ -53,6 +53,18 @@ enum StepExecutor {
         case .runShell:
             guard !primary.isEmpty else { return notConfigured }
             return outcome(await Shell.run("/bin/zsh", ["-lc", primary], timeout: 120))
+
+        case .arrangeWindow:
+            return await WindowSteps.arrange(step)
+
+        case .moveWindow:
+            return await WindowSteps.move(step)
+
+        case .captureWindow:
+            return await WindowSteps.capture(step)
+
+        case .applyAutoLayout:
+            return await WindowSteps.applyAutoLayout()
         }
     }
 

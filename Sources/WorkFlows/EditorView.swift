@@ -149,6 +149,7 @@ struct WorkflowDetail: View {
 }
 
 struct StepRow: View {
+    @EnvironmentObject private var windowStore: WindowStore
     @Binding var step: Step
     var onDelete: () -> Void
 
@@ -243,6 +244,52 @@ struct StepRow: View {
 
         case .wait:
             Stepper("\(Int(step.amount)) seconds", value: $step.amount, in: 0...300, step: 1)
+
+        case .arrangeWindow:
+            HStack {
+                TextField("App name, e.g. Slack", text: $step.primary)
+                ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { step.primary = $0.value }
+            }
+            HStack {
+                Picker("Layout", selection: $step.secondary) {
+                    if step.secondary.isEmpty { Text("Choose…").tag("") }
+                    ForEach(windowStore.allLayouts) { Text($0.name).tag($0.id) }
+                }
+                .frame(maxWidth: 260)
+                Picker("Display", selection: $step.amount) {
+                    Text("Window's own display").tag(0.0)
+                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
+                        Text("\(index + 1): \(screen.localizedName)").tag(Double(index + 1))
+                    }
+                }
+                .frame(maxWidth: 320)
+            }
+
+        case .moveWindow:
+            HStack {
+                TextField("App name, e.g. Slack", text: $step.primary)
+                ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { step.primary = $0.value }
+            }
+            Picker("Move to", selection: $step.secondary) {
+                if QuickPosition(rawValue: step.secondary) == nil { Text("Choose…").tag(step.secondary) }
+                ForEach(QuickPosition.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .frame(maxWidth: 260)
+
+        case .captureWindow:
+            HStack {
+                TextField("App name (blank = last window you used)", text: $step.primary)
+                ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { step.primary = $0.value }
+            }
+            Picker("Save to", selection: $step.secondary) {
+                Text("Desktop").tag("desktop")
+                Text("Clipboard").tag("clipboard")
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 240)
+
+        case .applyAutoLayout:
+            EmptyView()
         }
     }
 }

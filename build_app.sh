@@ -13,6 +13,7 @@ BIN="$(swift build -c release --show-bin-path)/WorkFlows"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/WorkFlows"
+cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -23,6 +24,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key><string>WorkFlows</string>
     <key>CFBundleIdentifier</key><string>local.workflows.app</string>
     <key>CFBundleExecutable</key><string>WorkFlows</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -38,6 +40,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     </array>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>WorkFlows connects your Bluetooth speaker or headphones when a workflow runs.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>WorkFlows serves the Remote Control page to your phone when you turn it on.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>WorkFlows uses AppleScript to set the system volume.</string>
 </dict>
