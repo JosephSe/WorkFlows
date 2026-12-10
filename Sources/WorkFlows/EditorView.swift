@@ -152,6 +152,7 @@ struct StepRow: View {
     @EnvironmentObject private var windowStore: WindowStore
     @Binding var step: Step
     var onDelete: () -> Void
+    @State private var screens: [NSScreen] = NSScreen.screens
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -176,6 +177,9 @@ struct StepRow: View {
         }
         .padding(.vertical, 4)
         .opacity(step.isEnabled ? 1 : 0.5)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            screens = NSScreen.screens
+        }
     }
 
     @ViewBuilder
@@ -252,13 +256,15 @@ struct StepRow: View {
             }
             HStack {
                 Picker("Layout", selection: $step.secondary) {
-                    if step.secondary.isEmpty { Text("Choose…").tag("") }
+                    if step.secondary.isEmpty || windowStore.layout(id: step.secondary) == nil {
+                        Text(step.secondary.isEmpty ? "Choose…" : "Missing layout").tag(step.secondary)
+                    }
                     ForEach(windowStore.allLayouts) { Text($0.name).tag($0.id) }
                 }
                 .frame(maxWidth: 260)
                 Picker("Display", selection: $step.amount) {
                     Text("Window's own display").tag(0.0)
-                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
+                    ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
                         Text("\(index + 1): \(screen.localizedName)").tag(Double(index + 1))
                     }
                 }

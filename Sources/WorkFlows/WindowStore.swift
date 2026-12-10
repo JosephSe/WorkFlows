@@ -5,10 +5,13 @@ import Foundation
 @MainActor
 final class WindowStore: ObservableObject {
     @Published var settings: WindowSettings {
-        didSet { save() }
+        didSet { scheduleSave() }
     }
 
+    var onDeleteLayout: ((String) -> Void)?
+
     private let fileURL: URL
+    private var saveTask: Task<Void, Never>?
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -29,7 +32,18 @@ final class WindowStore: ObservableObject {
         }
     }
 
-    private func save() {
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.flushSave()
+        }
+    }
+
+    func flushSave() {
+        saveTask?.cancel()
+        saveTask = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {
@@ -68,5 +82,6 @@ final class WindowStore: ObservableObject {
         }
         settings.hotkeys[ActionID.layout(id)] = nil
         settings.autoRules.removeAll { $0.layoutID == id }
+        onDeleteLayout?(id)
     }
 }

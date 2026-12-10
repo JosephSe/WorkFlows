@@ -28,6 +28,16 @@ final class RemoteServer {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port > 0 else { return }
         do {
             let listener = try NWListener(using: .tcp, on: nwPort)
+            listener.stateUpdateHandler = { [weak self] state in
+                guard case .failed(let error) = state else { return }
+                Task { @MainActor in
+                    guard let self, self.listener === listener else { return }
+                    listener.cancel()
+                    self.listener = nil
+                    self.running = nil
+                    self.manager.report("Remote Control couldn't start on port \(port): \(error.localizedDescription)")
+                }
+            }
             listener.newConnectionHandler = { [weak self] connection in
                 Task { @MainActor in self?.accept(connection, token: token) }
             }
@@ -58,40 +68,103 @@ final class RemoteServer {
 
     // MARK: Connections
 
+    private static let headerEnd = Data("\r\n\r\n".utf8)
+    private static let maxRequestBytes = 65_536
+
     private func accept(_ connection: NWConnection, token: String) {
+        let timeout = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            connection.cancel()
+        }
         connection.start(queue: .main)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, _, error in
+        receiveRequest(on: connection, token: token, buffer: Data(), timeout: timeout)
+    }
+
+    private func receiveRequest(on connection: NWConnection, token: String, buffer: Data, timeout: Task<Void, Never>) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
             Task { @MainActor in
-                guard let self, let data, error == nil, let request = String(data: data, encoding: .utf8) else {
+                guard let self, error == nil else {
+                    timeout.cancel()
                     connection.cancel()
                     return
                 }
-                let response = await self.respond(to: request, token: token)
-                connection.send(content: response, contentContext: .finalMessage, isComplete: true,
-                                completion: .contentProcessed { _ in connection.cancel() })
+                var nextBuffer = buffer
+                if let data { nextBuffer.append(data) }
+
+                if nextBuffer.count > Self.maxRequestBytes {
+                    timeout.cancel()
+                    let response = self.http(400, "text/plain", "Bad request")
+                    connection.send(content: response, contentContext: .finalMessage, isComplete: true,
+                                    completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
+
+                let hasHeaders = nextBuffer.range(of: Self.headerEnd) != nil
+                if hasHeaders || (isComplete && !nextBuffer.isEmpty) {
+                    timeout.cancel()
+                    guard let request = String(data: nextBuffer, encoding: .utf8) else {
+                        connection.cancel()
+                        return
+                    }
+                    let response = await self.respond(to: request, token: token)
+                    connection.send(content: response, contentContext: .finalMessage, isComplete: true,
+                                    completion: .contentProcessed { _ in connection.cancel() })
+                } else if isComplete {
+                    timeout.cancel()
+                    connection.cancel()
+                } else {
+                    self.receiveRequest(on: connection, token: token, buffer: nextBuffer, timeout: timeout)
+                }
             }
         }
     }
 
-    private func respond(to request: String, token: String) async -> Data {
+    enum RemoteRoute: Equatable, Sendable {
+        case badRequest
+        case forbidden
+        case notFound
+        case page
+        case state
+        case action(String)
+    }
+
+    nonisolated static func parseRequest(_ request: String, token: String) -> RemoteRoute {
         let firstLine = request.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 2, let components = URLComponents(string: String(parts[1])) else {
-            return http(400, "text/plain", "Bad request")
+            return .badRequest
         }
         let method = String(parts[0])
         let path = components.path
         let given = components.queryItems?.first { $0.name == "t" }?.value ?? ""
-        guard given == token else { return http(403, "text/plain", "Forbidden") }
+        guard given == token else { return .forbidden }
 
-        if method == "GET", path == "/" { return http(200, "text/html; charset=utf-8", page(token: token)) }
-        if method == "GET", path == "/api/state" { return http(200, "application/json", stateJSON()) }
+        if method == "GET", path == "/" { return .page }
+        if method == "GET", path == "/api/state" { return .state }
         if method == "POST", path.hasPrefix("/api/do/") {
             let action = String(path.dropFirst("/api/do/".count)).removingPercentEncoding ?? ""
+            return .action(action)
+        }
+        return .notFound
+    }
+
+    private func respond(to request: String, token: String) async -> Data {
+        switch Self.parseRequest(request, token: token) {
+        case .badRequest:
+            return http(400, "text/plain", "Bad request")
+        case .forbidden:
+            return http(403, "text/plain", "Forbidden")
+        case .notFound:
+            return http(404, "text/plain", "Not found")
+        case .page:
+            return http(200, "text/html; charset=utf-8", page(token: token))
+        case .state:
+            return http(200, "application/json", stateJSON())
+        case .action(let action):
             let result = await manager.performRemote(action)
             return http(result == nil ? 200 : 422, "application/json", json(["ok": result == nil, "message": result ?? "Done"]))
         }
-        return http(404, "text/plain", "Not found")
     }
 
     private func stateJSON() -> String {
@@ -113,6 +186,15 @@ final class RemoteServer {
         let bytes = Data(body.utf8)
         let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(bytes.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         return Data(head.utf8) + bytes
+    }
+
+    static func jsStringLiteral(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let array = String(data: data, encoding: .utf8),
+              array.count >= 2 else {
+            return "\"\""
+        }
+        return String(array.dropFirst().dropLast()).replacingOccurrences(of: "<", with: "\\u003c")
     }
 
     private func page(token: String) -> String {
@@ -137,7 +219,7 @@ final class RemoteServer {
         <h2>Workflows</h2><div class="grid" id="workflows"></div>
         <div id="toast"></div>
         <script>
-        const T = "\(token)";
+        const T = encodeURIComponent(\(Self.jsStringLiteral(token)));
         const toast = document.getElementById('toast');
         function say(text) { toast.textContent = text; toast.style.opacity = 1; setTimeout(() => toast.style.opacity = 0, 1800); }
         async function act(id) {

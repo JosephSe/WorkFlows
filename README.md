@@ -25,6 +25,8 @@ Click the ⚡ menu bar icon → **Launch at Login** to start it at boot.
 | Step | What it does |
 |---|---|
 | Open App | `open -a "<App>"` |
+| Quit App | asks every running copy of the app to quit cleanly (matches display name or bundle ID) |
+| Disconnect Tunnelblick VPN | disconnects active Tunnelblick VPN connections via AppleScript |
 | Open URL | `open -a "<Browser>" <url>`, or the default browser if none is chosen |
 | Connect Bluetooth Device | `blueutil --connect <address>`, turns Bluetooth on first, waits up to 15s for connected |
 | Set Audio Output | `SwitchAudioSource -s <name>`, retried for ~18s so it works right after the speaker connects |

@@ -5,10 +5,11 @@ import ServiceManagement
 @MainActor
 final class Store: ObservableObject {
     @Published var workflows: [Workflow] {
-        didSet { save() }
+        didSet { scheduleSave() }
     }
 
     private let fileURL: URL
+    private var saveTask: Task<Void, Never>?
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -43,13 +44,38 @@ final class Store: ObservableObject {
     private var syncedNames: [String]?
     private static let launcherQueue = DispatchQueue(label: "workflows.launchers")
 
-    private func save() {
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.flushSave()
+        }
+    }
+
+    func flushSave() {
+        saveTask?.cancel()
+        saveTask = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(workflows) {
             try? data.write(to: fileURL, options: .atomic)
         }
         syncLaunchers()
+    }
+
+    /// Clears references to a deleted custom layout from workflow arrangeWindow steps.
+    func clearDeletedLayout(id: String) {
+        var updated = workflows
+        var changed = false
+        for wi in updated.indices {
+            for si in updated[wi].steps.indices
+            where updated[wi].steps[si].kind == .arrangeWindow && updated[wi].steps[si].secondary == id {
+                updated[wi].steps[si].secondary = ""
+                changed = true
+            }
+        }
+        if changed { workflows = updated }
     }
 
     /// Keeps the Spotlight launcher apps in step with the workflow list (only when ids/names change).

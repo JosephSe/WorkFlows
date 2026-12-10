@@ -7,6 +7,7 @@ import ApplicationServices
 final class AutoLayoutController {
     private let store: WindowStore
     private var observers: [pid_t: AXObserver] = [:]
+    private var pendingWindows: Set<AXUIElement> = []
     private var started = false
 
     var onError: ((String) -> Void)?
@@ -28,16 +29,26 @@ final class AutoLayoutController {
         }
         center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            MainActor.assumeIsolated { if let app { self?.observers[app.processIdentifier] = nil } }
+            MainActor.assumeIsolated { if let app { self?.detach(from: app.processIdentifier) } }
         }
         refresh()
     }
 
-    /// Call when the rules change: starts watching apps that now have a rule.
+    /// Call when the rules change: attaches observers for matching apps and detaches stale ones.
     func refresh() {
-        guard WindowEngine.isTrusted else { return }
+        guard WindowEngine.isTrusted, store.settings.autoLayoutEnabled else {
+            for pid in Array(observers.keys) { detach(from: pid) }
+            return
+        }
+        var wantedPIDs: Set<pid_t> = []
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-            if rule(for: app) != nil { attach(to: app.processIdentifier) }
+            if rule(for: app) != nil { wantedPIDs.insert(app.processIdentifier) }
+        }
+        for pid in Array(observers.keys) where !wantedPIDs.contains(pid) {
+            detach(from: pid)
+        }
+        for pid in wantedPIDs {
+            attach(to: pid)
         }
     }
 
@@ -52,13 +63,12 @@ final class AutoLayoutController {
 
     private func launched(_ app: NSRunningApplication) {
         guard app.activationPolicy == .regular, rule(for: app) != nil, WindowEngine.isTrusted else { return }
-        attach(to: app.processIdentifier)
+        let pid = app.processIdentifier
+        attach(to: pid)
         // The app may have created its first window before the observer was attached.
         Task {
-            let name = app.localizedName ?? app.bundleIdentifier ?? ""
-            guard let found = await WindowEngine.waitForWindow(appNamed: name, timeout: 15) else { return }
-            try? await Task.sleep(for: .milliseconds(400))
-            place(found.window, of: found.app)
+            guard let window = await WindowEngine.waitForWindow(pid: pid, timeout: 15) else { return }
+            schedulePlacement(for: window, of: app)
         }
     }
 
@@ -72,13 +82,28 @@ final class AutoLayoutController {
         observers[pid] = observer
     }
 
+    private func detach(from pid: pid_t) {
+        guard let observer = observers.removeValue(forKey: pid) else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXObserverRemoveNotification(observer, app, kAXWindowCreatedNotification as CFString)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+    }
+
     fileprivate func windowCreated(_ window: AXUIElement) {
         guard let pid = WindowEngine.pid(of: window), let app = NSRunningApplication(processIdentifier: pid),
               rule(for: app) != nil else { return }
-        Task {
+        schedulePlacement(for: window, of: app)
+    }
+
+    private func schedulePlacement(for window: AXUIElement, of app: NSRunningApplication) {
+        guard !pendingWindows.contains(window) else { return }
+        pendingWindows.insert(window)
+        Task { @MainActor [weak self] in
             // Give the app a moment to finish setting the window up before moving it.
             try? await Task.sleep(for: .milliseconds(400))
-            place(window, of: app)
+            self?.place(window, of: app)
+            try? await Task.sleep(for: .seconds(1))
+            self?.pendingWindows.remove(window)
         }
     }
 

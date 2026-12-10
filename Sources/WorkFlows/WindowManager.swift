@@ -29,10 +29,13 @@ final class WindowManager: ObservableObject {
         HotkeyManager.shared.onAction = { [weak self] in self?.perform($0) }
         apply(store.settings)
 
-        // @Published publishes before the property changes, so work from the value it hands us.
-        subscription = store.$settings.dropFirst().sink { [weak self] settings in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.apply(settings) } }
-        }
+        // @Published publishes before the property changes, so debounce and work from the value it hands us.
+        subscription = store.$settings
+            .dropFirst()
+            .debounce(for: .milliseconds(350), scheduler: RunLoop.main)
+            .sink { [weak self] settings in
+                MainActor.assumeIsolated { self?.apply(settings) }
+            }
 
         if !WindowEngine.isTrusted { WindowEngine.requestTrust() }
     }
@@ -108,8 +111,14 @@ final class WindowManager: ObservableObject {
     /// Shows a short message in the menu and as a notification.
     func report(_ message: String) {
         status = message
-        let safe = message.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "'")
-        Task { _ = await Shell.run("/usr/bin/osascript", ["-e", "display notification \"\(safe)\" with title \"WorkFlows Windows\""]) }
+        Task {
+            _ = await Shell.run("/usr/bin/osascript", [
+                "-e", "on run argv",
+                "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+                "-e", "end run",
+                "--", message, "WorkFlows Windows"
+            ])
+        }
     }
 }
 

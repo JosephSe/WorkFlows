@@ -23,7 +23,6 @@ private struct GeneralTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var accessibility = WindowEngine.isTrusted
     @State private var screenRecording = WindowCapture.isAllowed
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         Form {
@@ -75,9 +74,15 @@ private struct GeneralTab: View {
             }
         }
         .formStyle(.grouped)
-        .onReceive(timer) { _ in
+        .task {
             accessibility = WindowEngine.isTrusted
             screenRecording = WindowCapture.isAllowed
+            while !Task.isCancelled && !(accessibility && screenRecording) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { break }
+                accessibility = WindowEngine.isTrusted
+                screenRecording = WindowCapture.isAllowed
+            }
         }
     }
 
@@ -161,8 +166,8 @@ private struct LayoutsTab: View {
             if let layout = current {
                 if layout.isBuiltIn {
                     builtInDetail(layout)
-                } else if let index = store.settings.customLayouts.firstIndex(where: { $0.id == layout.id }) {
-                    LayoutEditor(layout: $store.settings.customLayouts[index])
+                } else if store.settings.customLayouts.contains(where: { $0.id == layout.id }) {
+                    LayoutEditor(layout: layoutBinding(for: layout))
                         .id(layout.id)
                 }
             } else {
@@ -173,6 +178,17 @@ private struct LayoutsTab: View {
 
     private var current: Layout? {
         selection.flatMap { store.layout(id: $0) }
+    }
+
+    private func layoutBinding(for initial: Layout) -> Binding<Layout> {
+        Binding(
+            get: { store.settings.customLayouts.first { $0.id == initial.id } ?? initial },
+            set: { updated in
+                if let i = store.settings.customLayouts.firstIndex(where: { $0.id == initial.id }) {
+                    store.settings.customLayouts[i] = updated
+                }
+            }
+        )
     }
 
     private func row(_ layout: Layout) -> some View {
@@ -382,8 +398,9 @@ private struct GroupsTab: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let index = store.settings.groups.firstIndex(where: { $0.id == selection }) {
-                        groupEditor(index)
+                    if let group = store.settings.groups.first(where: { $0.id == selection }) {
+                        groupEditor(group)
+                            .id(group.id)
                     } else {
                         Text("Select a group to edit which layouts it holds.").foregroundStyle(.secondary)
                     }
@@ -397,10 +414,20 @@ private struct GroupsTab: View {
         .onAppear { selection = selection ?? store.settings.groups.first?.id }
     }
 
-    private func groupEditor(_ index: Int) -> some View {
-        let group = store.settings.groups[index]
-        return VStack(alignment: .leading, spacing: 10) {
-            TextField("Group name", text: $store.settings.groups[index].name)
+    private func groupNameBinding(for group: LayoutGroup) -> Binding<String> {
+        Binding(
+            get: { store.settings.groups.first { $0.id == group.id }?.name ?? group.name },
+            set: { updated in
+                if let i = store.settings.groups.firstIndex(where: { $0.id == group.id }) {
+                    store.settings.groups[i].name = updated
+                }
+            }
+        )
+    }
+
+    private func groupEditor(_ group: LayoutGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Group name", text: groupNameBinding(for: group))
                 .textFieldStyle(.plain)
                 .font(.title2.bold())
 
@@ -415,18 +442,28 @@ private struct GroupsTab: View {
                         }
                         Spacer()
                         Button {
-                            store.settings.groups[index].layoutIDs.removeAll { $0 == id }
+                            if let i = store.settings.groups.firstIndex(where: { $0.id == group.id }) {
+                                store.settings.groups[i].layoutIDs.removeAll { $0 == id }
+                            }
                         } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless)
                     }
                 }
-                .onMove { store.settings.groups[index].layoutIDs.move(fromOffsets: $0, toOffset: $1) }
+                .onMove { offsets, destination in
+                    if let i = store.settings.groups.firstIndex(where: { $0.id == group.id }) {
+                        store.settings.groups[i].layoutIDs.move(fromOffsets: offsets, toOffset: destination)
+                    }
+                }
             }
             .frame(minHeight: 220)
 
             Menu {
                 ForEach(store.allLayouts.filter { !group.layoutIDs.contains($0.id) }) { layout in
-                    Button(layout.name) { store.settings.groups[index].layoutIDs.append(layout.id) }
+                    Button(layout.name) {
+                        if let i = store.settings.groups.firstIndex(where: { $0.id == group.id }) {
+                            store.settings.groups[i].layoutIDs.append(layout.id)
+                        }
+                    }
                 }
             } label: {
                 Label("Add Layout", systemImage: "plus")
@@ -508,6 +545,7 @@ private struct ShortcutsTab: View {
 
 private struct AutoLayoutTab: View {
     @EnvironmentObject private var store: WindowStore
+    @State private var screens: [NSScreen] = NSScreen.screens
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -528,7 +566,7 @@ private struct AutoLayoutTab: View {
                         .frame(width: 160)
                         Picker("", selection: $rule.display) {
                             Text("Its own display").tag(0)
-                            ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
+                            ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
                                 Text("\(index + 1): \(screen.localizedName)").tag(index + 1)
                             }
                         }
@@ -550,6 +588,9 @@ private struct AutoLayoutTab: View {
             }
         }
         .padding()
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            screens = NSScreen.screens
+        }
     }
 }
 
@@ -558,6 +599,7 @@ private struct AutoLayoutTab: View {
 private struct RemoteTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var copied = false
+    @State private var qrImage: NSImage?
 
     private var address: String {
         RemoteServer.address(port: store.settings.remotePort, token: store.settings.remoteToken)
@@ -582,7 +624,7 @@ private struct RemoteTab: View {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                         }
                     }
-                    if let qr = RemoteServer.qrCode(for: address) {
+                    if let qr = qrImage {
                         Image(nsImage: qr)
                             .interpolation(.none)
                             .resizable()
@@ -601,5 +643,8 @@ private struct RemoteTab: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: address) {
+            qrImage = RemoteServer.qrCode(for: address)
+        }
     }
 }

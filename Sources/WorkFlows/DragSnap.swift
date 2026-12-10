@@ -82,7 +82,10 @@ final class SnapController {
             return
         }
 
-        let screen = WindowEngine.screen(atMouse: mouse)
+        guard let screen = WindowEngine.screen(atMouse: mouse) else {
+            panel.hide()
+            return
+        }
         if !panel.isShown || panel.screen != screen {
             panel.hide()
             panel.show(on: screen, mouse: mouse, store: store)

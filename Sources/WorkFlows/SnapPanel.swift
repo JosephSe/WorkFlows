@@ -56,6 +56,11 @@ final class SnapPanelController {
     func show(on screen: NSScreen, mouse: NSPoint, store: WindowStore) {
         let settings = store.settings
         let layouts = store.panelLayouts(for: settings.viewMode)
+        let hasItems = settings.viewMode == .zones ? !layouts.isEmpty : (!layouts.isEmpty || settings.captureTiles)
+        guard hasItems else {
+            hide()
+            return
+        }
         self.screen = screen
         model.aspect = screen.frame.width / max(screen.frame.height, 1)
         model.hoverID = nil
@@ -115,8 +120,9 @@ final class SnapPanelController {
             entries.append(("capture.desktop", CaptureDestination.desktop.title, "camera.viewfinder", nil, .capture(.desktop)))
             entries.append(("capture.clipboard", CaptureDestination.clipboard.title, "doc.on.clipboard", nil, .capture(.clipboard)))
         }
+        guard !entries.isEmpty else { return }
 
-        let count = max(entries.count, 1)
+        let count = entries.count
         let columns: Int
         switch settings.viewMode {
         case .strip, .dock: columns = min(count, 12)
@@ -336,7 +342,7 @@ final class QuickLayoutController {
         guard WindowEngine.isTrusted else { onError?(WindowEngine.notTrustedMessage); return }
         guard let target = WindowEngine.targetWindow() else { onError?("no window to place"); return }
         let current = WindowEngine.frame(of: target.window) ?? .zero
-        let screen = WindowEngine.screen(containing: current)
+        guard let screen = WindowEngine.screen(containing: current) else { onError?("no display available"); return }
 
         let settings = store.settings
         let view = QuickGridView()

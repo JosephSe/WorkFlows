@@ -12,12 +12,10 @@ enum Discovery {
 
     static func pairedBluetoothDevices() async -> [Choice] {
         let json = await Shell.tool("blueutil", ["--paired", "--format", "json"])
-        if json.ok,
-           let data = json.output.data(using: .utf8),
-           let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-            return items.compactMap { item in
-                guard let address = item["address"] as? String else { return nil }
-                return Choice(label: (item["name"] as? String) ?? address, value: address)
+        if json.ok {
+            let parsed = parseBluetoothJSON(json.output)
+            if !parsed.isEmpty || json.output.trimmingCharacters(in: .whitespacesAndNewlines) == "[]" {
+                return parsed
             }
         }
 
@@ -25,7 +23,22 @@ enum Discovery {
         //   address: aa-bb-cc, not connected, not favourite, paired, name: "Foo", recent access date: ...
         let plain = await Shell.tool("blueutil", ["--paired"])
         guard plain.ok else { return [] }
-        return plain.output.split(separator: "\n").compactMap { line in
+        return parseBluetoothPlain(plain.output)
+    }
+
+    static func parseBluetoothJSON(_ output: String) -> [Choice] {
+        guard let data = output.data(using: .utf8),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return items.compactMap { item in
+            guard let address = item["address"] as? String else { return nil }
+            return Choice(label: (item["name"] as? String) ?? address, value: address)
+        }
+    }
+
+    static func parseBluetoothPlain(_ output: String) -> [Choice] {
+        output.split(separator: "\n").compactMap { line in
             let parts = line.components(separatedBy: ", ")
             guard let addressPart = parts.first(where: { $0.hasPrefix("address: ") }) else { return nil }
             let address = String(addressPart.dropFirst("address: ".count))
@@ -38,7 +51,11 @@ enum Discovery {
     static func audioOutputs() async -> [Choice] {
         let result = await Shell.tool("SwitchAudioSource", ["-a", "-t", "output"])
         guard result.ok else { return [] }
-        return result.output.split(separator: "\n").compactMap { line in
+        return parseAudioOutputs(result.output)
+    }
+
+    static func parseAudioOutputs(_ output: String) -> [Choice] {
+        output.split(separator: "\n").compactMap { line in
             // Output may be "Name" or "Name (output)" depending on version; strip the suffix.
             var name = String(line).trimmingCharacters(in: .whitespaces)
             for suffix in [" (output)", " (input)", " (system)"] where name.hasSuffix(suffix) {

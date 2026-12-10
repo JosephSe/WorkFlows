@@ -79,15 +79,21 @@ enum StepExecutor {
     /// Asks every running copy of the app to quit (like ⌘Q) and waits briefly for it to go.
     /// Matches by display name or bundle id. An app that isn't running counts as done.
     private static func quitApp(named name: String) async -> StepOutcome {
-        let matches = NSWorkspace.shared.runningApplications.filter {
-            $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame
-                || $0.bundleIdentifier?.caseInsensitiveCompare(name) == .orderedSame
+        let pids: [pid_t] = await MainActor.run {
+            let matches = NSWorkspace.shared.runningApplications.filter {
+                $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame
+                    || $0.bundleIdentifier?.caseInsensitiveCompare(name) == .orderedSame
+            }
+            for app in matches { app.terminate() }
+            return matches.map(\.processIdentifier)
         }
-        guard !matches.isEmpty else { return .ok }
+        guard !pids.isEmpty else { return .ok }
 
-        for app in matches { app.terminate() }
         for _ in 0..<20 {
-            if matches.allSatisfy(\.isTerminated) { return .ok }
+            let allTerminated = await MainActor.run {
+                pids.allSatisfy { NSRunningApplication(processIdentifier: $0)?.isTerminated ?? true }
+            }
+            if allTerminated { return .ok }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return .failed("still running after 10s (it may be asking to save changes)")
@@ -95,8 +101,10 @@ enum StepExecutor {
 
     /// Checked first so AppleScript doesn't launch Tunnelblick just to tell it to disconnect.
     private static func disconnectTunnelblick() async -> StepOutcome {
-        let running = NSWorkspace.shared.runningApplications.contains {
-            $0.bundleIdentifier == "net.tunnelblick.tunnelblick"
+        let running = await MainActor.run {
+            NSWorkspace.shared.runningApplications.contains {
+                $0.bundleIdentifier == "net.tunnelblick.tunnelblick"
+            }
         }
         guard running else { return .ok }
         return outcome(await Shell.run("/usr/bin/osascript", ["-e", "tell application \"Tunnelblick\" to disconnect all"]))
@@ -148,6 +156,16 @@ final class Runner: ObservableObject {
     @Published private(set) var lastSummary: String?
 
     private var task: Task<Void, Never>?
+    private let executeStep: (@Sendable (Step) async -> StepOutcome)?
+    private let notifyUser: (@Sendable (String) async -> Void)?
+
+    init(
+        executeStep: (@Sendable (Step) async -> StepOutcome)? = nil,
+        notifyUser: (@Sendable (String) async -> Void)? = nil
+    ) {
+        self.executeStep = executeStep
+        self.notifyUser = notifyUser
+    }
 
     var isRunning: Bool { runningName != nil }
 
@@ -168,12 +186,18 @@ final class Runner: ObservableObject {
             var failures = 0
             for step in steps {
                 if Task.isCancelled { break }
-                switch await StepExecutor.execute(step) {
+                let stepSummary = step.summary(layouts: AppDelegate.windows.store.allLayouts)
+                let outcome = if let executeStep {
+                    await executeStep(step)
+                } else {
+                    await StepExecutor.execute(step)
+                }
+                switch outcome {
                 case .ok:
-                    log.append(LogLine(level: .ok, text: step.summary))
+                    log.append(LogLine(level: .ok, text: stepSummary))
                 case .failed(let reason):
                     failures += 1
-                    log.append(LogLine(level: .failed, text: "\(step.summary): \(reason)"))
+                    log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
                 }
             }
 
@@ -189,7 +213,11 @@ final class Runner: ObservableObject {
             lastSummary = summary
             runningName = nil
             task = nil
-            await Self.notify(summary)
+            if let notifyUser {
+                await notifyUser(summary)
+            } else {
+                await Self.notify(summary)
+            }
             if !Task.isCancelled {
                 Self.closeVisibleWindows()
             }
@@ -209,7 +237,11 @@ final class Runner: ObservableObject {
     }
 
     private static func notify(_ text: String) async {
-        let safe = text.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "'")
-        _ = await Shell.run("/usr/bin/osascript", ["-e", "display notification \"\(safe)\" with title \"WorkFlows\""])
+        _ = await Shell.run("/usr/bin/osascript", [
+            "-e", "on run argv",
+            "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e", "end run",
+            "--", text, "WorkFlows"
+        ])
     }
 }

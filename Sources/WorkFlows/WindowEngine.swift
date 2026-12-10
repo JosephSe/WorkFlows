@@ -95,7 +95,8 @@ enum WindowEngine {
     }
 
     static func frame(of window: AXUIElement) -> CGRect? {
-        guard let p = attribute(window, kAXPositionAttribute), let s = attribute(window, kAXSizeAttribute) else { return nil }
+        guard let p = attribute(window, kAXPositionAttribute), let s = attribute(window, kAXSizeAttribute),
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
         guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
@@ -137,15 +138,15 @@ enum WindowEngine {
     /// The screen's usable area (below the menu bar, clear of the Dock) in accessibility coordinates.
     static func visibleArea(of screen: NSScreen) -> CGRect { axRect(screen.visibleFrame) }
 
-    static func screen(containing axFrame: CGRect) -> NSScreen {
+    static func screen(containing axFrame: CGRect) -> NSScreen? {
         let center = CGPoint(x: axFrame.midX, y: primaryHeight - axFrame.midY)
         if let hit = NSScreen.screens.first(where: { $0.frame.contains(center) }) { return hit }
         let nearest = NSScreen.screens.min { distance(center, $0.frame) < distance(center, $1.frame) }
-        return nearest ?? NSScreen.main ?? NSScreen.screens[0]
+        return nearest ?? NSScreen.main ?? NSScreen.screens.first
     }
 
-    static func screen(atMouse point: NSPoint = NSEvent.mouseLocation) -> NSScreen {
-        NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main ?? NSScreen.screens[0]
+    static func screen(atMouse point: NSPoint = NSEvent.mouseLocation) -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main ?? NSScreen.screens.first
     }
 
     private static func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
@@ -153,7 +154,7 @@ enum WindowEngine {
     }
 
     /// 1-based display number as shown in the editor; 0 means "the display the window is on".
-    static func screen(display: Int, fallback: NSScreen) -> NSScreen {
+    static func screen(display: Int, fallback: NSScreen?) -> NSScreen? {
         guard display > 0, display <= NSScreen.screens.count else { return fallback }
         return NSScreen.screens[display - 1]
     }
@@ -181,7 +182,9 @@ enum WindowEngine {
         if let problem = problem(with: window) { return problem }
         guard let current = frame(of: window) else { return "couldn't read the window's position" }
 
-        let screen = screen(display: display, fallback: screen(containing: current))
+        guard let screen = screen(display: display, fallback: screen(containing: current)) else {
+            return "no display available"
+        }
         let area = visibleArea(of: screen)
         let target = inset(layout.resolve(in: area), in: area, gutter: gutter)
         setFrame(window, target)
@@ -195,7 +198,8 @@ enum WindowEngine {
         if let problem = problem(with: window) { return problem }
         guard let current = frame(of: window) else { return "couldn't read the window's position" }
 
-        let area = visibleArea(of: screen(containing: current))
+        guard let screen = screen(containing: current) else { return "no display available" }
+        let area = visibleArea(of: screen)
         let g = CGFloat(gutter)
         let left = area.minX + g
         let right = area.maxX - current.width - g
@@ -253,6 +257,17 @@ enum WindowEngine {
             if let app = runningApp(named: name), let window = window(forPID: app.processIdentifier) {
                 return (app, window)
             }
+            try? await Task.sleep(for: .milliseconds(500))
+        } while Date() < deadline && !Task.isCancelled
+        return nil
+    }
+
+    /// Waits for a specific process ID to expose a window.
+    static func waitForWindow(pid: pid_t, timeout: TimeInterval) async -> AXUIElement? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let window = window(forPID: pid) { return window }
+            if NSRunningApplication(processIdentifier: pid)?.isTerminated ?? true { return nil }
             try? await Task.sleep(for: .milliseconds(500))
         } while Date() < deadline && !Task.isCancelled
         return nil

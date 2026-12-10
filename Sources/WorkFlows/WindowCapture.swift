@@ -32,14 +32,14 @@ enum WindowCapture {
             guard let target = content.windows.first(where: { $0.windowID == windowID }) else {
                 return "the window isn't available for capture"
             }
-            let scale = WindowEngine.screen(containing: frame).backingScaleFactor
+            let scale = WindowEngine.screen(containing: frame)?.backingScaleFactor ?? 1.0
             let config = SCStreamConfiguration()
             config.width = Int(target.frame.width * scale)
             config.height = Int(target.frame.height * scale)
             config.showsCursor = false
             let image = try await SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config)
-            return deliver(image, from: NSRunningApplication(processIdentifier: pid)?.localizedName, to: destination)
+            return deliver(image, scale: scale, from: NSRunningApplication(processIdentifier: pid)?.localizedName, to: destination)
         } catch {
             return error.localizedDescription
         }
@@ -63,21 +63,43 @@ enum WindowCapture {
         return best?.id
     }
 
-    private static func deliver(_ image: CGImage, from appName: String?, to destination: CaptureDestination) -> String? {
+    static func sanitizedFileComponent(_ raw: String?) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\").union(.controlCharacters).union(.newlines)
+        var cleaned = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .unicodeScalars.map { invalid.contains($0) ? "-" : String($0) }.joined()
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        return cleaned.isEmpty ? "Capture" : cleaned
+    }
+
+    static func captureURL(appName: String?, date: Date = Date(), directory: URL) -> URL {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let base = "Window \(sanitizedFileComponent(appName)) \(formatter.string(from: date))"
+        var url = directory.appendingPathComponent("\(base).png")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = directory.appendingPathComponent("\(base) (\(suffix)).png")
+            suffix += 1
+        }
+        return url
+    }
+
+    private static func deliver(_ image: CGImage, scale: CGFloat, from appName: String?, to destination: CaptureDestination) -> String? {
         switch destination {
         case .clipboard:
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            pasteboard.writeObjects([NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))])
+            let effectiveScale = max(scale, 1.0)
+            let pointSize = NSSize(width: CGFloat(image.width) / effectiveScale,
+                                   height: CGFloat(image.height) / effectiveScale)
+            pasteboard.writeObjects([NSImage(cgImage: image, size: pointSize)])
         case .desktop:
             guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
                 return "couldn't encode the image"
             }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-            let name = "Window \(appName ?? "Capture") \(formatter.string(from: Date())).png"
-            let url = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
-            do { try png.write(to: url) } catch { return error.localizedDescription }
+            let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+            let url = captureURL(appName: appName, directory: desktop)
+            do { try png.write(to: url, options: .withoutOverwriting) } catch { return error.localizedDescription }
         }
         NSSound(named: "Pop")?.play()
         return nil

@@ -93,12 +93,13 @@ struct Step: Identifiable, Codable, Hashable {
         }
     }
 
-    private var layoutName: String {
-        let layouts = BuiltInLayouts.all
-        return layouts.first { $0.id == secondary }?.name ?? (secondary.hasPrefix(BuiltInLayouts.prefix) ? secondary : "custom layout")
+    private func layoutName(in layouts: [Layout]) -> String {
+        layouts.first { $0.id == secondary }?.name ?? (secondary.hasPrefix(BuiltInLayouts.prefix) ? secondary : "custom layout")
     }
 
-    var summary: String {
+    var summary: String { summary(layouts: BuiltInLayouts.all) }
+
+    func summary(layouts: [Layout]) -> String {
         switch kind {
         case .openApp: "Open \(primary)"
         case .quitApp: "Quit \(primary)"
@@ -110,7 +111,7 @@ struct Step: Identifiable, Codable, Hashable {
         case .runShortcut: "Shortcut “\(primary)”"
         case .runShell: "Shell: \(primary.prefix(40))"
         case .wait: "Wait \(Int(amount))s"
-        case .arrangeWindow: "Arrange \(primary) → \(layoutName)"
+        case .arrangeWindow: "Arrange \(primary) → \(layoutName(in: layouts))"
         case .moveWindow: "Move \(primary) → \(QuickPosition(rawValue: secondary)?.title ?? secondary)"
         case .captureWindow: "Capture \(primary.isEmpty ? "last used window" : primary) → \(secondary == "clipboard" ? "clipboard" : "Desktop")"
         case .applyAutoLayout: "Apply Auto Layout"

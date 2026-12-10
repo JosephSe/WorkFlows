@@ -68,14 +68,14 @@ final class RecorderButton: NSButton {
 
     private func record(_ event: NSEvent) {
         let code = UInt32(event.keyCode)
+        let modifiers = KeyNames.carbonModifiers(event.modifierFlags)
         switch code {
         case 53: // Esc
             recording = false
-        case 51: // Delete
+        case 51 where modifiers == 0: // Bare Delete clears; modified Delete (e.g. ⌘⌫, ⌥⌫) can still be bound.
             onChange?(nil)
             recording = false
         default:
-            let modifiers = KeyNames.carbonModifiers(event.modifierFlags)
             // A bare letter would steal normal typing everywhere, so require a modifier (F-keys excepted).
             guard modifiers != 0 || KeyNames.isFunctionKey(code) else { NSSound.beep(); return }
             onChange?(Hotkey(keyCode: code, modifiers: modifiers))

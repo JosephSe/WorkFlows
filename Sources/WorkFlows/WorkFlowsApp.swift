@@ -7,27 +7,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static let windows = WindowManager()
 
     private var launchedAt = Date()
+    private var finishedLaunching = false
+    private var pendingURLWorkflows: [Workflow] = []
+    private var terminateWhenQueueDrains = false
 
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchedAt = Date()
+        finishedLaunching = true
         Self.store.syncLaunchers()
+        Self.windows.store.onDeleteLayout = { id in
+            Self.store.clearDeletedLayout(id: id)
+        }
         Self.windows.start()
     }
 
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        Self.store.flushSave()
+        Self.windows.store.flushSave()
+    }
+
+    @MainActor
+    private var hasVisibleNormalWindow: Bool {
+        NSApp.windows.contains { $0.isVisible && $0.level == .normal && !($0 is NSPanel) }
+    }
+
     /// A workflow URL that arrives while the app is starting up means a Spotlight launcher started it,
-    /// so the app has no reason to stay: it quits once the workflow is done. If the app was already
-    /// running (the user opened it, or it's a login item), it stays.
+    /// so the app has no reason to stay: it quits once the queued workflow(s) finish. If the app was
+    /// already running (the user opened it, or it's a login item), it stays.
     @MainActor
     func application(_ application: NSApplication, open urls: [URL]) {
-        let startedByLauncher = Date().timeIntervalSince(launchedAt) < 3
-        for url in urls {
-            guard let workflow = Launchers.workflow(for: url, in: Self.store.workflows) else { continue }
-            Self.runner.run(workflow) {
-                if startedByLauncher { NSApp.terminate(nil) }
+        let coldURLLaunch = !finishedLaunching || (!hasVisibleNormalWindow && Date().timeIntervalSince(launchedAt) < 1.0)
+        if coldURLLaunch && !hasVisibleNormalWindow {
+            terminateWhenQueueDrains = true
+        }
+        let matching = urls.compactMap { Launchers.workflow(for: $0, in: Self.store.workflows) }
+        pendingURLWorkflows.append(contentsOf: matching)
+        drainURLQueue()
+    }
+
+    @MainActor
+    private func drainURLQueue() {
+        guard !Self.runner.isRunning else { return }
+        if !pendingURLWorkflows.isEmpty {
+            let next = pendingURLWorkflows.removeFirst()
+            Self.runner.run(next) { [weak self] in
+                self?.drainURLQueue()
+            }
+        } else if terminateWhenQueueDrains {
+            terminateWhenQueueDrains = false
+            if !hasVisibleNormalWindow {
+                NSApp.terminate(nil)
             }
         }
-        if startedByLauncher, !Self.runner.isRunning { NSApp.terminate(nil) }
     }
 }
 

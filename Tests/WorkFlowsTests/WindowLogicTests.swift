@@ -115,3 +115,185 @@ import CoreGraphics
         #expect(KeyNames.display(Hotkey(keyCode: 123, modifiers: 4096 | 2048)) == "⌃⌥←")
     }
 }
+
+@Suite struct HighPriorityFixTests {
+    @Test func shellRunCancelsPromptly() async {
+        let start = Date()
+        let task = Task {
+            await Shell.run("/bin/sleep", ["30"], timeout: 30)
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        _ = await task.value
+        #expect(Date().timeIntervalSince(start) < 3.0)
+    }
+
+    @MainActor
+    @Test func jsStringLiteralEscapesUnsafeCharacters() {
+        let raw = "tok\"\\'\n\r</script>"
+        let escaped = RemoteServer.jsStringLiteral(raw)
+        #expect(escaped.hasPrefix("\"") && escaped.hasSuffix("\""))
+        #expect(!escaped.contains("</script>"))
+        #expect(escaped.contains("\\u003c"))
+        #expect(!escaped.contains("\n") && !escaped.contains("\r"))
+    }
+}
+
+@Suite struct MediumPriorityFixTests {
+    @MainActor
+    @Test func windowCaptureSanitizesNamesAndAvoidsCollisions() throws {
+        #expect(WindowCapture.sanitizedFileComponent("Foo/Bar:Baz\\Qux\n") == "Foo-Bar-Baz-Qux")
+        #expect(WindowCapture.sanitizedFileComponent("..hidden") == "hidden")
+        #expect(WindowCapture.sanitizedFileComponent(nil) == "Capture")
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WorkFlowsCaptureTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = WindowCapture.captureURL(appName: "A/B:C", date: now, directory: tempDir)
+        #expect(first.lastPathComponent.hasPrefix("Window A-B-C "))
+        #expect(first.pathExtension == "png")
+
+        try Data("x".utf8).write(to: first)
+        let second = WindowCapture.captureURL(appName: "A/B:C", date: now, directory: tempDir)
+        #expect(second.lastPathComponent.hasSuffix(" (2).png"))
+    }
+
+    @Test func stepSummaryResolvesCustomLayoutName() {
+        let custom = Layout(id: "custom.focus", name: "Focus Stack", kind: .advanced)
+        let step = Step(kind: .arrangeWindow, primary: "Xcode", secondary: custom.id)
+        #expect(step.summary(layouts: BuiltInLayouts.all + [custom]) == "Arrange Xcode → Focus Stack")
+        #expect(step.summary == "Arrange Xcode → custom layout")
+    }
+}
+
+@Suite struct LowPriorityCoverageTests {
+    @Test func launchersResolveByIDAndCaseInsensitiveName() {
+        let work = Workflow(id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!, name: "Start Work", steps: [])
+        let focus = Workflow(id: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!, name: "Deep Focus", steps: [])
+        let all = [work, focus]
+
+        #expect(Launchers.workflow(for: URL(string: "workflows://run/11111111-1111-1111-1111-111111111111")!, in: all)?.id == work.id)
+        #expect(Launchers.workflow(for: URL(string: "workflows://run/deep%20focus")!, in: all)?.id == focus.id)
+        #expect(Launchers.workflow(for: URL(string: "https://run/Start%20Work")!, in: all) == nil)
+        #expect(Launchers.workflow(for: URL(string: "workflows://open/Start%20Work")!, in: all) == nil)
+        #expect(Launchers.workflow(for: URL(string: "workflows://run/missing")!, in: all) == nil)
+    }
+
+    @Test func remoteServerParsesRequestsAndChecksAuth() {
+        let token = "secret123"
+        #expect(RemoteServer.parseRequest("GARBAGE", token: token) == .badRequest)
+        #expect(RemoteServer.parseRequest("GET /?t=wrong HTTP/1.1\r\n", token: token) == .forbidden)
+        #expect(RemoteServer.parseRequest("GET / HTTP/1.1\r\n", token: token) == .forbidden)
+        #expect(RemoteServer.parseRequest("GET /?t=secret123 HTTP/1.1\r\n", token: token) == .page)
+        #expect(RemoteServer.parseRequest("GET /api/state?t=secret123 HTTP/1.1\r\n", token: token) == .state)
+        #expect(RemoteServer.parseRequest("POST /api/do/layout%3Aleft-half?t=secret123 HTTP/1.1\r\n", token: token) == .action("layout:left-half"))
+        #expect(RemoteServer.parseRequest("GET /unknown?t=secret123 HTTP/1.1\r\n", token: token) == .notFound)
+    }
+
+    @Test func discoveryParsesBluetoothAndAudioOutputs() {
+        let btJSON = #"[{"address":"aa-bb-cc","name":"AirPods"},{"address":"11-22-33"}]"#
+        let parsedJSON = Discovery.parseBluetoothJSON(btJSON)
+        #expect(parsedJSON == [
+            Choice(label: "AirPods", value: "aa-bb-cc"),
+            Choice(label: "11-22-33", value: "11-22-33")
+        ])
+
+        let btPlain = """
+        address: aa-bb-cc, not connected, paired, name: "JBL Flip 5", recent access date: -
+        address: 44-55-66, connected, paired
+        """
+        let parsedPlain = Discovery.parseBluetoothPlain(btPlain)
+        #expect(parsedPlain == [
+            Choice(label: "JBL Flip 5", value: "aa-bb-cc"),
+            Choice(label: "44-55-66", value: "44-55-66")
+        ])
+
+        let audio = """
+          MacBook Pro Speakers (output)
+        Studio Display (system)
+           
+        External Headphones
+        """
+        let parsedAudio = Discovery.parseAudioOutputs(audio)
+        #expect(parsedAudio == [
+            Choice(label: "MacBook Pro Speakers", value: "MacBook Pro Speakers"),
+            Choice(label: "Studio Display", value: "Studio Display"),
+            Choice(label: "External Headphones", value: "External Headphones")
+        ])
+    }
+
+    @MainActor
+    @Test func runnerExecutesEnabledStepsAndContinuesAfterFailure() async {
+        final class Recorder: @unchecked Sendable {
+            var executed: [String] = []
+            var notified: [String] = []
+        }
+        let recorder = Recorder()
+        let runner = Runner(
+            executeStep: { step in
+                recorder.executed.append(step.primary)
+                return step.primary == "fail-me" ? .failed("boom") : .ok
+            },
+            notifyUser: { text in
+                recorder.notified.append(text)
+            }
+        )
+
+        let workflow = Workflow(name: "Morning", steps: [
+            Step(kind: .openApp, isEnabled: false, primary: "Skipped"),
+            Step(kind: .openApp, isEnabled: true, primary: "fail-me"),
+            Step(kind: .openApp, isEnabled: true, primary: "StillRuns")
+        ])
+
+        await withCheckedContinuation { continuation in
+            runner.run(workflow) {
+                continuation.resume()
+            }
+        }
+
+        #expect(recorder.executed == ["fail-me", "StillRuns"])
+        #expect(runner.isRunning == false)
+        #expect(runner.lastSummary == "“Morning” finished with 1 failed step")
+        #expect(recorder.notified == ["“Morning” finished with 1 failed step"])
+    }
+
+    @MainActor
+    @Test func runnerStopsRemainingStepsWhenCancelled() async {
+        final class State: @unchecked Sendable {
+            var executed: [String] = []
+            var cancelHandler: (@Sendable () -> Void)?
+        }
+        let state = State()
+        let runner = Runner(
+            executeStep: { step in
+                state.executed.append(step.primary)
+                if step.primary == "First" {
+                    state.cancelHandler?()
+                }
+                return .ok
+            },
+            notifyUser: { _ in }
+        )
+        state.cancelHandler = {
+            Task { @MainActor in runner.cancel() }
+        }
+
+        let workflow = Workflow(name: "CancelMe", steps: [
+            Step(kind: .openApp, isEnabled: true, primary: "First"),
+            Step(kind: .openApp, isEnabled: true, primary: "Second")
+        ])
+
+        await withCheckedContinuation { continuation in
+            runner.run(workflow) {
+                continuation.resume()
+            }
+        }
+
+        #expect(state.executed == ["First"])
+        #expect(runner.isRunning == false)
+        #expect(runner.lastSummary == "“CancelMe” cancelled")
+    }
+}
