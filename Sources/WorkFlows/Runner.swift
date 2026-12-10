@@ -174,15 +174,18 @@ final class Runner: ObservableObject {
     private let executeStep: (@Sendable (Step) async -> StepOutcome)?
     private let notifyUser: (@Sendable (String) async -> Void)?
     private let onToast: (@MainActor (String, String?, HUDToast.Style, TimeInterval?) -> Void)?
+    let history: RunHistoryStore?
 
     init(
         executeStep: (@Sendable (Step) async -> StepOutcome)? = nil,
         notifyUser: (@Sendable (String) async -> Void)? = nil,
-        onToast: (@MainActor (String, String?, HUDToast.Style, TimeInterval?) -> Void)? = nil
+        onToast: (@MainActor (String, String?, HUDToast.Style, TimeInterval?) -> Void)? = nil,
+        history: RunHistoryStore? = nil
     ) {
         self.executeStep = executeStep
         self.notifyUser = notifyUser
         self.onToast = onToast
+        self.history = history
     }
 
     var isRunning: Bool { runningName != nil }
@@ -207,7 +210,7 @@ final class Runner: ObservableObject {
     }
 
     /// `onFinish` runs after the last step and the completion notification, or right away if nothing runs.
-    func run(_ workflow: Workflow, onFinish: (() -> Void)? = nil) {
+    func run(_ workflow: Workflow, source: RunTriggerSource = .manual, onFinish: (() -> Void)? = nil) {
         guard !isRunning, testingStepID == nil else { return }
         let steps = workflow.steps.filter(\.isEnabled)
         guard !steps.isEmpty else {
@@ -217,6 +220,7 @@ final class Runner: ObservableObject {
             return
         }
 
+        let runStartedAt = Date()
         runningName = workflow.name
         runningWorkflowID = workflow.id
         stepStatuses = [:]
@@ -228,6 +232,7 @@ final class Runner: ObservableObject {
         task = Task {
             var failures = 0
             var completedCount = 0
+            var stepRecords: [RunStepRecord] = []
             let layouts = AppDelegate.windows.store.allLayouts
 
             for batch in batches {
@@ -241,20 +246,24 @@ final class Runner: ObservableObject {
                         style: .loading,
                         duration: nil
                     )
+                    let stepStartedAt = Date()
                     let outcome = if let executor {
                         await executor(step)
                     } else {
                         await StepExecutor.execute(step)
                     }
+                    let stepDuration = Date().timeIntervalSince(stepStartedAt)
                     completedCount += 1
                     switch outcome {
                     case .ok:
                         stepStatuses[step.id] = .ok
                         log.append(LogLine(level: .ok, text: stepSummary))
+                        stepRecords.append(RunStepRecord(summary: stepSummary, succeeded: true, errorMessage: nil, durationSeconds: stepDuration))
                     case .failed(let reason):
                         failures += 1
                         stepStatuses[step.id] = .failed(reason)
                         log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
+                        stepRecords.append(RunStepRecord(summary: stepSummary, succeeded: false, errorMessage: reason, durationSeconds: stepDuration))
                     }
                 } else {
                     for step in batch {
@@ -267,42 +276,61 @@ final class Runner: ObservableObject {
                         duration: nil
                     )
                     let summaries = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0.summary(layouts: layouts)) })
-                    await withTaskGroup(of: (Step.ID, String, StepOutcome).self) { group in
+                    await withTaskGroup(of: (Step.ID, String, StepOutcome, Double).self) { group in
                         for step in batch {
                             let stepSummary = summaries[step.id] ?? step.summary
                             group.addTask {
+                                let stepStartedAt = Date()
                                 let outcome = if let executor {
                                     await executor(step)
                                 } else {
                                     await StepExecutor.execute(step)
                                 }
-                                return (step.id, stepSummary, outcome)
+                                return (step.id, stepSummary, outcome, Date().timeIntervalSince(stepStartedAt))
                             }
                         }
-                        for await (stepID, stepSummary, outcome) in group {
+                        for await (stepID, stepSummary, outcome, stepDuration) in group {
                             completedCount += 1
                             switch outcome {
                             case .ok:
                                 stepStatuses[stepID] = .ok
                                 log.append(LogLine(level: .ok, text: stepSummary))
+                                stepRecords.append(RunStepRecord(summary: stepSummary, succeeded: true, errorMessage: nil, durationSeconds: stepDuration))
                             case .failed(let reason):
                                 failures += 1
                                 stepStatuses[stepID] = .failed(reason)
                                 log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
+                                stepRecords.append(RunStepRecord(summary: stepSummary, succeeded: false, errorMessage: reason, durationSeconds: stepDuration))
                             }
                         }
                     }
                 }
             }
 
+            let runStatus: RunStatus
             let summary: String
             if Task.isCancelled {
+                runStatus = .cancelled
                 summary = "“\(workflow.name)” cancelled"
             } else if failures == 0 {
+                runStatus = .succeeded
                 summary = "“\(workflow.name)” finished"
             } else {
+                runStatus = .failed
                 summary = "“\(workflow.name)” finished with \(failures) failed step\(failures == 1 ? "" : "s")"
             }
+            history?.append(
+                WorkflowRunRecord(
+                    workflowID: workflow.id,
+                    workflowName: workflow.name,
+                    workflowSymbol: workflow.symbol,
+                    startedAt: runStartedAt,
+                    finishedAt: Date(),
+                    status: runStatus,
+                    source: source,
+                    stepRecords: stepRecords
+                )
+            )
             log.append(LogLine(level: failures == 0 ? .info : .failed, text: summary))
             lastSummary = summary
             runningName = nil

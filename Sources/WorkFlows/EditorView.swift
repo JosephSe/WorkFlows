@@ -36,6 +36,22 @@ struct EditorView: View {
                         Button("Snapshot Current Workspace") {
                             Task { await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) }
                         }
+                        Divider()
+                        Button("Import Workflows…") {
+                            if let importedID = WorkflowBundle.presentImportPanel(store: store, windowStore: windowStore) {
+                                selection = importedID
+                            }
+                        }
+                        Button("Export All Workflows…") {
+                            WorkflowBundle.presentExportPanel(
+                                workflows: store.workflows,
+                                windowStore: windowStore,
+                                defaultFileName: "WorkFlows-Backup",
+                                includeAllCustomLayouts: true,
+                                includeAutoRules: true
+                            )
+                        }
+                        .disabled(store.workflows.isEmpty)
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -89,6 +105,13 @@ struct EditorView: View {
                         .tag(workflow.id)
                         .contextMenu {
                             Button("Duplicate") { duplicate(workflow) }
+                            Button("Export…") {
+                                WorkflowBundle.presentExportPanel(
+                                    workflows: [workflow],
+                                    windowStore: windowStore,
+                                    defaultFileName: workflow.name
+                                )
+                            }
                             Button("Delete", role: .destructive) { delete(workflow) }
                         }
                     }
@@ -358,6 +381,13 @@ struct StepRow: View {
 
     private var status: StepStatus? { runner.stepStatuses[step.id] }
 
+    private var displayBinding: Binding<Int> {
+        Binding(
+            get: { Int(step.amount) },
+            set: { step.amount = Double($0) }
+        )
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Toggle("Enabled", isOn: $step.isEnabled)
@@ -448,13 +478,8 @@ struct StepRow: View {
             HStack {
                 VisualLayoutPicker(selection: $step.secondary, appNameHint: step.primary)
                     .frame(maxWidth: 260)
-                Picker("Display", selection: $step.amount) {
-                    Text("Window's own display").tag(0.0)
-                    ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
-                        Text("\(index + 1): \(screen.localizedName)").tag(Double(index + 1))
-                    }
-                }
-                .frame(maxWidth: 320)
+                VisualDisplayPicker(selectedDisplay: displayBinding, screens: screens)
+                    .frame(maxWidth: 260, alignment: .leading)
             }
 
         case .quitApp:
@@ -521,13 +546,8 @@ struct StepRow: View {
             HStack {
                 VisualLayoutPicker(selection: $step.secondary, appNameHint: step.primary)
                     .frame(maxWidth: 260)
-                Picker("Display", selection: $step.amount) {
-                    Text("Window's own display").tag(0.0)
-                    ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
-                        Text("\(index + 1): \(screen.localizedName)").tag(Double(index + 1))
-                    }
-                }
-                .frame(maxWidth: 320)
+                VisualDisplayPicker(selectedDisplay: displayBinding, screens: screens)
+                    .frame(maxWidth: 260, alignment: .leading)
             }
 
         case .moveWindow:

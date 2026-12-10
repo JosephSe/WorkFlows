@@ -519,8 +519,9 @@ struct WorkflowTemplatesTests {
 
 @Suite("App Sections")
 struct AppSectionTests {
-    @Test func sectionsHaveSixEntriesWithTitlesAndSymbols() {
-        #expect(AppSection.allCases.count == 6)
+    @Test func sectionsHaveExpectedEntriesWithTitlesAndSymbols() {
+        #expect(AppSection.allCases.count == 7)
+        #expect(AppSection.allCases.contains(.history))
         for section in AppSection.allCases {
             #expect(!section.title.isEmpty)
             #expect(!section.symbol.isEmpty)
@@ -662,5 +663,147 @@ struct RemoteServerTests {
         #expect(RemoteServer.parseRequest("GET /manifest.json?t=tok123 HTTP/1.1\r\n", token: token) == .manifest)
         #expect(RemoteServer.parseRequest("GET /manifest.json HTTP/1.1\r\n", token: token) == .forbidden)
         #expect(RemoteServer.parseRequest("POST /api/do/volume%3A65?t=tok123 HTTP/1.1\r\n", token: token) == .action("volume:65"))
+    }
+}
+
+@Suite("Workflow Bundles")
+struct WorkflowBundleTests {
+    @Test func exportCollectsOnlyReferencedCustomLayoutsAndRoundTrips() throws {
+        let usedLayout = Layout(id: "custom-used", name: "Used", kind: .basic, grid: GridCells(cols: 2, rows: 1, col: 0, row: 0, colSpan: 1, rowSpan: 1))
+        let unusedLayout = Layout(id: "custom-unused", name: "Unused", kind: .basic, grid: GridCells(cols: 2, rows: 1, col: 1, row: 0, colSpan: 1, rowSpan: 1))
+        let workflow = Workflow(
+            name: "Coding",
+            steps: [
+                Step(kind: .openAndArrangeApp, primary: "Xcode", secondary: "custom-used"),
+                Step(kind: .arrangeWindow, primary: "Notes", secondary: BuiltInLayouts.prefix + "right-half"),
+            ]
+        )
+
+        let bundle = WorkflowBundle.exportBundle(
+            workflows: [workflow],
+            allCustomLayouts: [usedLayout, unusedLayout]
+        )
+        #expect(bundle.customLayouts.map(\.id) == ["custom-used"])
+
+        let data = try bundle.encodeData()
+        let decoded = try WorkflowBundle.decode(from: data)
+        #expect(decoded.version == WorkflowBundle.currentVersion)
+        #expect(decoded.workflows.map(\.name) == ["Coding"])
+        #expect(decoded.customLayouts == [usedLayout])
+    }
+
+    @Test func mergeDisambiguatesNamesAndDeduplicatesLayoutsAndRules() {
+        let existingLayout = Layout(id: "custom-1", name: "Split", kind: .basic)
+        let newLayout = Layout(id: "custom-2", name: "Focus", kind: .basic)
+        let originalWorkflow = Workflow(name: "Morning", steps: [Step(kind: .openApp, primary: "Mail")])
+        let existingRule = AutoRule(appName: "Slack", layoutID: "custom-1", display: 1)
+
+        var workflows = [originalWorkflow]
+        var layouts = [existingLayout]
+        var rules = [existingRule]
+
+        let incoming = WorkflowBundle(
+            workflows: [
+                Workflow(name: "Morning", steps: [Step(kind: .openApp, primary: "Safari")]),
+                Workflow(name: "Morning", steps: [Step(kind: .openApp, primary: "Xcode")]),
+            ],
+            customLayouts: [existingLayout, newLayout],
+            autoRules: [
+                AutoRule(appName: "slack", layoutID: "custom-1", display: 1),
+                AutoRule(appName: "Xcode", layoutID: "custom-2", display: 2),
+            ]
+        )
+
+        let result = WorkflowBundle.merge(incoming, into: &workflows, customLayouts: &layouts, autoRules: &rules)
+        #expect(result.workflowsAdded == 2)
+        #expect(result.layoutsAdded == 1)
+        #expect(result.autoRulesAdded == 1)
+        #expect(workflows.map(\.name) == ["Morning", "Morning (Imported)", "Morning (Imported 2)"])
+        #expect(workflows[1].id != incoming.workflows[0].id)
+        #expect(layouts.map(\.id) == ["custom-1", "custom-2"])
+        #expect(rules.count == 2)
+    }
+}
+
+@Suite("Display Map")
+struct DisplayMapTests {
+    @Test func normalizedRectsHandlesSideBySideAndStackedDisplaysWithYInversion() {
+        let primary = DisplayRect(index: 1, name: "Built-in", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), isPrimary: true)
+        let externalAbove = DisplayRect(index: 2, name: "Studio Display", frame: CGRect(x: 0, y: 982, width: 2560, height: 1440), isPrimary: false)
+
+        let mapped = DisplayRect.normalizedRects(for: [primary, externalAbove], in: CGSize(width: 280, height: 150))
+        #expect(mapped.count == 2)
+        // AppKit places externalAbove at higher y; SwiftUI top-left canvas must invert Y so externalAbove is at smaller minY.
+        let rPrimary = mapped[0].rect
+        let rExternal = mapped[1].rect
+        #expect(rExternal.minY < rPrimary.minY)
+        #expect(rExternal.width > rPrimary.width)
+    }
+}
+
+@Suite("Run History")
+struct RunHistoryTests {
+    @Test @MainActor func storePersistsCapsAndClears() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("workflows-history-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("history.json")
+
+        let store = RunHistoryStore(fileURL: fileURL)
+        for idx in 0..<(RunHistoryStore.maxRecords + 5) {
+            store.append(WorkflowRunRecord(
+                workflowID: UUID(),
+                workflowName: "WF \(idx)",
+                workflowSymbol: "bolt.fill",
+                startedAt: Date(),
+                finishedAt: Date(),
+                status: .succeeded,
+                source: .manual,
+                stepRecords: []
+            ))
+        }
+        #expect(store.records.count == RunHistoryStore.maxRecords)
+        #expect(store.records.first?.workflowName == "WF \(RunHistoryStore.maxRecords + 4)")
+
+        let reloaded = RunHistoryStore(fileURL: fileURL)
+        #expect(reloaded.records.count == RunHistoryStore.maxRecords)
+
+        store.clear()
+        #expect(store.records.isEmpty)
+        #expect(RunHistoryStore(fileURL: fileURL).records.isEmpty)
+    }
+
+    @Test @MainActor func runnerRecordsSequentialAndParallelHistory() async {
+        let history = RunHistoryStore(fileURL: nil)
+        let runner = Runner(
+            executeStep: { step in
+                step.primary == "fail" ? .failed("boom") : .ok
+            },
+            notifyUser: { _ in },
+            history: history
+        )
+
+        let workflow = Workflow(
+            name: "Deploy",
+            steps: [
+                Step(kind: .runShell, primary: "echo 1"),
+                Step(kind: .runShell, primary: "fail"),
+            ],
+            runInParallel: true
+        )
+
+        await withCheckedContinuation { continuation in
+            runner.run(workflow, source: .trigger) {
+                continuation.resume()
+            }
+        }
+
+        #expect(history.records.count == 1)
+        let record = history.records[0]
+        #expect(record.workflowName == "Deploy")
+        #expect(record.source == .trigger)
+        #expect(record.status == .failed)
+        #expect(record.stepRecords.count == 2)
+        #expect(record.passedCount == 1)
+        #expect(record.failedCount == 1)
     }
 }

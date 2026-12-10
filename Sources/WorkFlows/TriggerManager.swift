@@ -182,7 +182,7 @@ final class TriggerManager: ObservableObject {
             style: .info,
             duration: 2.5
         )
-        AppDelegate.runner.run(workflow)
+        AppDelegate.runner.run(workflow, source: .trigger)
         return true
     }
 }

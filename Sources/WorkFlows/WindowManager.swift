@@ -61,7 +61,7 @@ final class WindowManager: ObservableObject {
             let id = String(action.dropFirst("workflow:".count))
             guard let workflow = AppDelegate.store.workflows.first(where: { $0.id.uuidString == id }) else { return "unknown workflow" }
             guard !AppDelegate.runner.isRunning else { return "a workflow is already running" }
-            AppDelegate.runner.run(workflow)
+            AppDelegate.runner.run(workflow, source: .remote)
             return nil
         }
         if action.hasPrefix("volume:") {

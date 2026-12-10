@@ -9,6 +9,8 @@ let sourceURL = root.appendingPathComponent("AppIcon-source.png")
 guard let source = NSImage(contentsOf: sourceURL), let cgSource = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
     fatalError("Can't read \(sourceURL.path)")
 }
+let sourceRep = NSBitmapImageRep(cgImage: cgSource)
+let hasTransparentCorners = (sourceRep.colorAt(x: 0, y: 0)?.alphaComponent ?? 1.0) < 0.5
 
 func render(pixels: Int) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
@@ -19,21 +21,30 @@ func render(pixels: Int) -> Data {
     let cg = ctx.cgContext
     let s = CGFloat(pixels) / 1024
     let body = CGRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s)
-    let path = CGPath(roundedRect: body, cornerWidth: 185 * s, cornerHeight: 185 * s, transform: nil)
 
-    cg.saveGState()
-    cg.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 22 * s, color: NSColor.black.withAlphaComponent(0.3).cgColor)
-    cg.addPath(path)
-    cg.setFillColor(NSColor.black.cgColor)
-    cg.fillPath()
-    cg.restoreGState()
+    if hasTransparentCorners {
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 22 * s, color: NSColor.black.withAlphaComponent(0.3).cgColor)
+        cg.interpolationQuality = .high
+        cg.draw(cgSource, in: body)
+        cg.restoreGState()
+    } else {
+        let path = CGPath(roundedRect: body, cornerWidth: 185 * s, cornerHeight: 185 * s, transform: nil)
 
-    cg.saveGState()
-    cg.addPath(path)
-    cg.clip()
-    cg.interpolationQuality = .high
-    cg.draw(cgSource, in: body)
-    cg.restoreGState()
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 22 * s, color: NSColor.black.withAlphaComponent(0.3).cgColor)
+        cg.addPath(path)
+        cg.setFillColor(NSColor.black.cgColor)
+        cg.fillPath()
+        cg.restoreGState()
+
+        cg.saveGState()
+        cg.addPath(path)
+        cg.clip()
+        cg.interpolationQuality = .high
+        cg.draw(cgSource, in: body)
+        cg.restoreGState()
+    }
 
     return rep.representation(using: .png, properties: [:])!
 }

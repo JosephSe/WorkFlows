@@ -48,6 +48,8 @@ struct MainWindowView: View {
         switch store.selectedSection {
         case .workflows:
             EditorView()
+        case .history:
+            RunHistoryView()
         case .layouts:
             VStack(spacing: 0) {
                 HStack {

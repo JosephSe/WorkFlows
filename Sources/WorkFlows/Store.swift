@@ -2,12 +2,13 @@ import Foundation
 import ServiceManagement
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case workflows, layouts, autoLayout, shortcuts, remote, general
+    case workflows, history, layouts, autoLayout, shortcuts, remote, general
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .workflows: "Workflows"
+        case .history: "Run History"
         case .layouts: "Layouts & Groups"
         case .autoLayout: "Auto Layout"
         case .shortcuts: "Shortcuts"
@@ -19,6 +20,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .workflows: "bolt.circle"
+        case .history: "clock.arrow.circlepath"
         case .layouts: "rectangle.split.2x2"
         case .autoLayout: "rectangle.3.group"
         case .shortcuts: "keyboard"

@@ -21,6 +21,7 @@ struct WindowManagerView: View {
 
 struct GeneralTab: View {
     @EnvironmentObject private var store: WindowStore
+    @EnvironmentObject private var appStore: Store
     @State private var accessibility = WindowEngine.isTrusted
     @State private var screenRecording = WindowCapture.isAllowed
 
@@ -73,6 +74,34 @@ struct GeneralTab: View {
                 Stepper("Quick Layout rows: \(store.settings.quickRows)", value: $store.settings.quickRows, in: 2...12)
                 Stepper("New Basic layouts: \(store.settings.basicCols) columns", value: $store.settings.basicCols, in: 2...24)
                 Stepper("New Basic layouts: \(store.settings.basicRows) rows", value: $store.settings.basicRows, in: 2...16)
+            }
+
+            Section("Backup & Sharing") {
+                HStack(spacing: 10) {
+                    Button {
+                        WorkflowBundle.presentExportPanel(
+                            workflows: appStore.workflows,
+                            windowStore: store,
+                            defaultFileName: "WorkFlows-Backup",
+                            includeAllCustomLayouts: true,
+                            includeAutoRules: true
+                        )
+                    } label: {
+                        Label("Export All Workflows & Layouts…", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(appStore.workflows.isEmpty && store.settings.customLayouts.isEmpty)
+
+                    Button {
+                        if let importedID = WorkflowBundle.presentImportPanel(store: appStore, windowStore: store) {
+                            appStore.pendingSelection = importedID
+                        }
+                    } label: {
+                        Label("Import .workflows Bundle…", systemImage: "square.and.arrow.down")
+                    }
+                }
+                Text("Exported .workflows bundles include referenced custom layouts and Auto Layout rules so you can back up or share setups across Macs.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -549,6 +578,12 @@ struct ShortcutsTab: View {
 struct AutoLayoutTab: View {
     @EnvironmentObject private var store: WindowStore
     @State private var screens: [NSScreen] = NSScreen.screens
+    @State private var filterDisplay: Int?
+
+    private var visibleRules: [AutoRule] {
+        guard let filterDisplay else { return store.settings.autoRules }
+        return store.settings.autoRules.filter { $0.display == filterDisplay }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -556,22 +591,25 @@ struct AutoLayoutTab: View {
             Text("Tell WorkFlows where each app's windows belong. Rules only act when a window appears, so they never fight you after that.")
                 .font(.caption).foregroundStyle(.secondary)
 
+            DisplayMapBanner(
+                screens: screens,
+                rules: store.settings.autoRules,
+                filterDisplay: $filterDisplay
+            )
+
             List {
-                ForEach($store.settings.autoRules) { $rule in
+                ForEach(visibleRules) { rule in
+                    let ruleBinding = binding(for: rule.id, fallback: rule)
                     HStack {
-                        Toggle("", isOn: $rule.isEnabled).labelsHidden()
-                        TextField("App name", text: $rule.appName).frame(width: 150)
-                        ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) { rule.appName = $0.value }
-                        VisualLayoutPicker(selection: $rule.layoutID, appNameHint: rule.appName)
-                            .frame(width: 175, alignment: .leading)
-                        Picker("", selection: $rule.display) {
-                            Text("Its own display").tag(0)
-                            ForEach(Array(screens.enumerated()), id: \.offset) { index, screen in
-                                Text("\(index + 1): \(screen.localizedName)").tag(index + 1)
-                            }
+                        Toggle("", isOn: ruleBinding.isEnabled).labelsHidden()
+                        TextField("App name", text: ruleBinding.appName).frame(width: 150)
+                        ChoiceMenu(title: "Running apps", loader: Discovery.runningApps) {
+                            ruleBinding.appName.wrappedValue = $0.value
                         }
-                        .labelsHidden()
-                        .frame(width: 190)
+                        VisualLayoutPicker(selection: ruleBinding.layoutID, appNameHint: rule.appName)
+                            .frame(width: 175, alignment: .leading)
+                        VisualDisplayPicker(selectedDisplay: ruleBinding.display, screens: screens)
+                            .frame(width: 205, alignment: .leading)
                         Spacer()
                         Button(role: .destructive) {
                             store.settings.autoRules.removeAll { $0.id == rule.id }
@@ -582,7 +620,11 @@ struct AutoLayoutTab: View {
             }
 
             HStack {
-                Button { store.settings.autoRules.append(AutoRule()) } label: { Label("Add Rule", systemImage: "plus") }
+                Button {
+                    store.settings.autoRules.append(AutoRule(display: filterDisplay ?? 0))
+                } label: {
+                    Label("Add Rule", systemImage: "plus")
+                }
                 Button {
                     _ = WorkspaceSnapshot.snapshotToAutoRules(windowStore: store)
                 } label: {
@@ -597,6 +639,17 @@ struct AutoLayoutTab: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screens = NSScreen.screens
         }
+    }
+
+    private func binding(for id: AutoRule.ID, fallback: AutoRule) -> Binding<AutoRule> {
+        Binding(
+            get: { store.settings.autoRules.first { $0.id == id } ?? fallback },
+            set: { updated in
+                if let index = store.settings.autoRules.firstIndex(where: { $0.id == id }) {
+                    store.settings.autoRules[index] = updated
+                }
+            }
+        )
     }
 }
 

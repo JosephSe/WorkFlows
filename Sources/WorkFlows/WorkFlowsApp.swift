@@ -3,7 +3,8 @@ import SwiftUI
 /// Receives `workflows://run/<id>` (sent by the Spotlight launcher apps), including on a cold launch.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static let store = Store()
-    @MainActor static let runner = Runner()
+    @MainActor static let history = RunHistoryStore()
+    @MainActor static let runner = Runner(history: history)
     @MainActor static let windows = WindowManager()
     @MainActor static let triggers = TriggerManager()
 
@@ -54,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !Self.runner.isRunning else { return }
         if !pendingURLWorkflows.isEmpty {
             let next = pendingURLWorkflows.removeFirst()
-            Self.runner.run(next) { [weak self] in
+            Self.runner.run(next, source: .spotlight) { [weak self] in
                 self?.drainURLQueue()
             }
         } else if terminateWhenQueueDrains {
@@ -70,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct WorkFlowsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = AppDelegate.store
+    @StateObject private var history = AppDelegate.history
     @StateObject private var runner = AppDelegate.runner
     @StateObject private var windows = AppDelegate.windows
     @StateObject private var windowStore = AppDelegate.windows.store
@@ -79,6 +81,7 @@ struct WorkFlowsApp: App {
         MenuBarExtra {
             MenuBarPopoverView(loginItem: loginItem)
                 .environmentObject(store)
+                .environmentObject(history)
                 .environmentObject(runner)
                 .environmentObject(windows)
                 .environmentObject(windowStore)
@@ -90,6 +93,7 @@ struct WorkFlowsApp: App {
         Window("WorkFlows", id: "main") {
             MainWindowView()
                 .environmentObject(store)
+                .environmentObject(history)
                 .environmentObject(runner)
                 .environmentObject(windowStore)
                 .environmentObject(windows)
