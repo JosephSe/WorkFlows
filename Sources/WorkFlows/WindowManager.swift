@@ -12,6 +12,7 @@ final class WindowManager: ObservableObject {
     private lazy var quick = QuickLayoutController(store: store)
     private lazy var autoLayout = AutoLayoutController(store: store)
     private lazy var remote = RemoteServer(manager: self)
+    private lazy var palette = CommandPaletteController(manager: self, store: store)
     private var subscription: AnyCancellable?
     private var started = false
 
@@ -48,6 +49,10 @@ final class WindowManager: ObservableObject {
 
     // MARK: Actions
 
+    func toggleCommandPalette() {
+        palette.toggle()
+    }
+
     /// Runs an action id (see `ActionID`). Failures are reported to the user, not thrown.
     func perform(_ action: String) {
         Task {
@@ -78,6 +83,9 @@ final class WindowManager: ObservableObject {
         let gutter = store.settings.gutter
 
         switch action {
+        case ActionID.commandPalette:
+            palette.toggle()
+            return nil
         case ActionID.quickLayout:
             quick.begin()
             return nil
@@ -104,6 +112,19 @@ final class WindowManager: ObservableObject {
                                                to: action == ActionID.captureDesktop ? .desktop : .clipboard)
         default:
             break
+        }
+
+        if action.hasPrefix("workflow:") {
+            let id = String(action.dropFirst("workflow:".count))
+            guard let workflow = AppDelegate.store.workflows.first(where: { $0.id.uuidString == id }) else {
+                return "unknown workflow"
+            }
+            if AppDelegate.runner.isRunning {
+                HUDToast.shared.show("A workflow is already running", style: .error, duration: 1.8)
+                return "a workflow is already running"
+            }
+            AppDelegate.runner.run(workflow, source: .hotkey)
+            return nil
         }
 
         guard let target = WindowEngine.targetWindow() else { return "no window to move" }

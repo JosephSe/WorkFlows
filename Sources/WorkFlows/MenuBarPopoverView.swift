@@ -58,6 +58,18 @@ struct MenuBarPopoverView: View {
             Spacer()
 
             Button {
+                dismiss()
+                DispatchQueue.main.async {
+                    windows.toggleCommandPalette()
+                }
+            } label: {
+                Image(systemName: "command")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Open Command Palette (⌥Space)")
+
+            Button {
                 Task {
                     if await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) != nil {
                         openMainWindow(section: .workflows)

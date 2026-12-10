@@ -807,3 +807,69 @@ struct RunHistoryTests {
         #expect(record.failedCount == 1)
     }
 }
+
+@Suite("Command Palette")
+struct CommandPaletteTests {
+    @Test func matcherRanksExactPrefixWordSubstringKeywordAndFuzzy() {
+        let exact = CommandPaletteMatcher.score(query: "work", title: "Work")!
+        let prefix = CommandPaletteMatcher.score(query: "work", title: "WorkFlows")!
+        let word = CommandPaletteMatcher.score(query: "work", title: "Start Work")!
+        let substring = CommandPaletteMatcher.score(query: "work", title: "Myworkspace")!
+        let keyword = CommandPaletteMatcher.score(query: "terminal", title: "Focus Setup", subtitle: "Open apps", keywords: ["terminal", "code"])!
+        let fuzzy = CommandPaletteMatcher.score(query: "swk", title: "Start Work")!
+        let noMatch = CommandPaletteMatcher.score(query: "zzz", title: "Start Work")
+
+        #expect(exact > prefix)
+        #expect(prefix > word)
+        #expect(word > substring)
+        #expect(substring > keyword)
+        #expect(keyword > fuzzy)
+        #expect(noMatch == nil)
+    }
+
+    @Test func matcherFiltersAndPreservesOrderForEmptyQuery() {
+        let candidates = [
+            (title: "Start Timepass", subtitle: "Fun", keywords: ["youtube"]),
+            (title: "Start Work", subtitle: "Office", keywords: ["teams", "slack"]),
+            (title: "Work", subtitle: "Exact", keywords: []),
+            (title: "Capture Screen", subtitle: "Snapshot", keywords: ["workspace"]),
+        ]
+
+        let emptyResult = CommandPaletteMatcher.filter(candidates, query: "   ", title: \.title, subtitle: \.subtitle, keywords: \.keywords)
+        #expect(emptyResult.map(\.title) == candidates.map(\.title))
+
+        let filtered = CommandPaletteMatcher.filter(candidates, query: "work", title: \.title, subtitle: \.subtitle, keywords: \.keywords)
+        #expect(filtered.map(\.title) == ["Work", "Start Work", "Capture Screen"])
+    }
+
+    @Test func actionIDsAndDefaultPaletteHotkeyBehaveProperly() throws {
+        let wfID = UUID()
+        #expect(ActionID.commandPalette == "palette")
+        #expect(ActionID.workflow(wfID) == "workflow:\(wfID.uuidString)")
+
+        let fresh = WindowSettings()
+        #expect(fresh.hotkeys[ActionID.commandPalette] == .defaultCommandPalette)
+        #expect(fresh.paletteHotkeyInitialized)
+
+        // Legacy settings JSON without paletteHotkeyInitialized seeds ⌥Space once.
+        let legacyData = Data("{}".utf8)
+        let legacy = try JSONDecoder().decode(WindowSettings.self, from: legacyData)
+        #expect(legacy.hotkeys[ActionID.commandPalette] == .defaultCommandPalette)
+        #expect(legacy.paletteHotkeyInitialized)
+
+        // Explicitly cleared hotkey remains cleared on subsequent decodes.
+        var cleared = WindowSettings()
+        cleared.hotkeys.removeValue(forKey: ActionID.commandPalette)
+        let encoded = try JSONEncoder().encode(cleared)
+        let redecoded = try JSONDecoder().decode(WindowSettings.self, from: encoded)
+        #expect(redecoded.hotkeys[ActionID.commandPalette] == nil)
+        #expect(redecoded.paletteHotkeyInitialized)
+    }
+
+    @Test func hotkeyAndPaletteTriggerSourcesHaveLabelsAndSymbols() {
+        #expect(RunTriggerSource.hotkey.label == "Hotkey")
+        #expect(RunTriggerSource.hotkey.symbol == "keyboard")
+        #expect(RunTriggerSource.palette.label == "Command Palette")
+        #expect(RunTriggerSource.palette.symbol == "command")
+    }
+}

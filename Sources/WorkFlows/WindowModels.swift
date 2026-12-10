@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 // MARK: - Layouts
 
@@ -226,6 +227,9 @@ struct Hotkey: Codable, Hashable {
     var keyCode: UInt32
     /// Carbon modifier mask (cmdKey, shiftKey, optionKey, controlKey).
     var modifiers: UInt32
+
+    /// Default shortcut for the Global Command Palette: ⌥Space.
+    static let defaultCommandPalette = Hotkey(keyCode: 49, modifiers: UInt32(optionKey))
 }
 
 /// "When this app opens a window, place it with this layout."
@@ -239,6 +243,8 @@ struct AutoRule: Identifiable, Codable, Hashable {
 }
 
 enum ActionID {
+    static let commandPalette = "palette"
+    static func workflow(_ id: UUID) -> String { "workflow:\(id.uuidString)" }
     static func layout(_ id: String) -> String { "layout:\(id)" }
     static func position(_ p: QuickPosition) -> String { "pos:\(p.rawValue)" }
     static let quickLayout = "quicklayout"
@@ -265,7 +271,8 @@ struct WindowSettings: Codable, Equatable {
     var captureTiles = true
     var customLayouts: [Layout] = []
     var groups = LayoutGroup.defaults()
-    var hotkeys: [String: Hotkey] = [:]
+    var hotkeys: [String: Hotkey] = [ActionID.commandPalette: .defaultCommandPalette]
+    var paletteHotkeyInitialized = true
     var autoLayoutEnabled = true
     var autoRules: [AutoRule] = []
     var remoteEnabled = false
@@ -295,7 +302,14 @@ struct WindowSettings: Codable, Equatable {
         captureTiles = try c.decodeIfPresent(Bool.self, forKey: .captureTiles) ?? captureTiles
         customLayouts = try c.decodeIfPresent([Layout].self, forKey: .customLayouts) ?? customLayouts
         groups = try c.decodeIfPresent([LayoutGroup].self, forKey: .groups) ?? groups
-        hotkeys = try c.decodeIfPresent([String: Hotkey].self, forKey: .hotkeys) ?? hotkeys
+        hotkeys = try c.decodeIfPresent([String: Hotkey].self, forKey: .hotkeys) ?? [:]
+        let decodedPaletteInit = try c.decodeIfPresent(Bool.self, forKey: .paletteHotkeyInitialized) ?? false
+        if !decodedPaletteInit {
+            hotkeys[ActionID.commandPalette] = hotkeys[ActionID.commandPalette] ?? .defaultCommandPalette
+            paletteHotkeyInitialized = true
+        } else {
+            paletteHotkeyInitialized = true
+        }
         autoLayoutEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLayoutEnabled) ?? autoLayoutEnabled
         autoRules = try c.decodeIfPresent([AutoRule].self, forKey: .autoRules) ?? autoRules
         remoteEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteEnabled) ?? remoteEnabled

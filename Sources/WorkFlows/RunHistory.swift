@@ -5,6 +5,8 @@ enum RunTriggerSource: String, Codable, Equatable, CaseIterable {
     case trigger
     case remote
     case spotlight
+    case hotkey
+    case palette
 
     var label: String {
         switch self {
@@ -12,6 +14,8 @@ enum RunTriggerSource: String, Codable, Equatable, CaseIterable {
         case .trigger: "Trigger"
         case .remote: "Remote"
         case .spotlight: "Spotlight"
+        case .hotkey: "Hotkey"
+        case .palette: "Command Palette"
         }
     }
 
@@ -21,6 +25,8 @@ enum RunTriggerSource: String, Codable, Equatable, CaseIterable {
         case .trigger: "clock.badge.checkmark"
         case .remote: "iphone.gen3"
         case .spotlight: "magnifyingglass"
+        case .hotkey: "keyboard"
+        case .palette: "command"
         }
     }
 }

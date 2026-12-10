@@ -186,6 +186,7 @@ struct EditorView: View {
     }
 
     private func delete(_ workflow: Workflow) {
+        windowStore.settings.hotkeys.removeValue(forKey: ActionID.workflow(workflow.id))
         store.workflows.removeAll { $0.id == workflow.id }
         if selection == workflow.id { selection = store.workflows.first?.id }
     }
@@ -194,6 +195,7 @@ struct EditorView: View {
 struct WorkflowDetail: View {
     @Binding var workflow: Workflow
     @EnvironmentObject private var runner: Runner
+    @EnvironmentObject private var windowStore: WindowStore
     @State private var showTriggers = false
 
     var body: some View {
@@ -342,6 +344,13 @@ struct WorkflowDetail: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .help("Run independent steps concurrently (Wait steps act as barriers)")
+
+            ShortcutRecorder(hotkey: Binding(
+                get: { windowStore.settings.hotkeys[ActionID.workflow(workflow.id)] },
+                set: { windowStore.settings.hotkeys[ActionID.workflow(workflow.id)] = $0 }
+            ))
+            .frame(width: 118, height: 24)
+            .help("Global keyboard shortcut to run this workflow from anywhere")
 
             if runner.isRunning {
                 if runner.runningWorkflowID == workflow.id {

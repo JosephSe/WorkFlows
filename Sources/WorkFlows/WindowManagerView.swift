@@ -537,16 +537,28 @@ struct GroupsTab: View {
 
 struct ShortcutsTab: View {
     @EnvironmentObject private var store: WindowStore
+    @EnvironmentObject private var appStore: Store
 
     var body: some View {
         Form {
             Section("Actions") {
+                row("Command Palette", ActionID.commandPalette)
                 row("Quick Layout (drag across a grid)", ActionID.quickLayout)
                 row("Undo last window move", ActionID.undoMove)
                 row("Switch layout-panel view mode", ActionID.cycleViewMode)
                 row("Apply Auto Layout now", ActionID.autoLayout)
                 row("Capture window → Desktop", ActionID.captureDesktop)
                 row("Capture window → Clipboard", ActionID.captureClipboard)
+            }
+            Section("Workflows") {
+                if appStore.workflows.isEmpty {
+                    Text("No workflows yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(appStore.workflows) { workflow in
+                        row(workflow.name, ActionID.workflow(workflow.id))
+                    }
+                }
             }
             Section("Quick Positions (move without resizing)") {
                 ForEach(QuickPosition.allCases) { row($0.title, ActionID.position($0)) }
