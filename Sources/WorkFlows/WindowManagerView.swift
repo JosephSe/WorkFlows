@@ -51,6 +51,8 @@ private struct GeneralTab: View {
                     Slider(value: $store.settings.panelScale, in: 0.6...1.8)
                         .frame(maxWidth: 240)
                 }
+                Toggle("Show live translucent preview while hovering", isOn: $store.settings.showGhostPreview)
+                    .disabled(store.settings.viewMode == .zones)
                 Toggle("Show Save and Copy tiles for Window Capture", isOn: $store.settings.captureTiles)
                     .disabled(store.settings.viewMode == .zones)
             }
@@ -511,6 +513,7 @@ private struct ShortcutsTab: View {
         Form {
             Section("Actions") {
                 row("Quick Layout (drag across a grid)", ActionID.quickLayout)
+                row("Undo last window move", ActionID.undoMove)
                 row("Switch layout-panel view mode", ActionID.cycleViewMode)
                 row("Apply Auto Layout now", ActionID.autoLayout)
                 row("Capture window → Desktop", ActionID.captureDesktop)
@@ -583,6 +586,12 @@ private struct AutoLayoutTab: View {
 
             HStack {
                 Button { store.settings.autoRules.append(AutoRule()) } label: { Label("Add Rule", systemImage: "plus") }
+                Button {
+                    _ = WorkspaceSnapshot.snapshotToAutoRules(windowStore: store)
+                } label: {
+                    Label("Capture Open Windows", systemImage: "camera.viewfinder")
+                }
+                .help("Create or update rules from your currently open windows")
                 Button("Apply Now") { AppDelegate.windows.perform(ActionID.autoLayout) }
                 Spacer()
             }

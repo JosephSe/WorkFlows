@@ -9,6 +9,7 @@ private let workflowSymbols = [
 
 struct EditorView: View {
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var windowStore: WindowStore
     @State private var selection: Workflow.ID?
 
     var body: some View {
@@ -27,6 +28,14 @@ struct EditorView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 220)
             .toolbar {
                 ToolbarItem {
+                    Button {
+                        Task { await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) }
+                    } label: {
+                        Label("Snapshot Workspace", systemImage: "camera.viewfinder")
+                    }
+                    .help("Create a workflow from your currently open windows")
+                }
+                ToolbarItem {
                     Button(action: add) { Label("New Workflow", systemImage: "plus") }
                 }
             }
@@ -38,7 +47,20 @@ struct EditorView: View {
                 ContentUnavailableView("Select a workflow", systemImage: "bolt.circle")
             }
         }
-        .onAppear { selection = selection ?? store.workflows.first?.id }
+        .onAppear {
+            if let pending = store.pendingSelection {
+                selection = pending
+                store.pendingSelection = nil
+            } else {
+                selection = selection ?? store.workflows.first?.id
+            }
+        }
+        .onChange(of: store.pendingSelection) { _, pending in
+            if let pending {
+                selection = pending
+                store.pendingSelection = nil
+            }
+        }
     }
 
     // Look the workflow up by id on every access so a deleted row can never leave a dangling index.
@@ -85,9 +107,11 @@ struct WorkflowDetail: View {
 
             List {
                 ForEach($workflow.steps) { $step in
-                    StepRow(step: $step) {
-                        workflow.steps.removeAll { $0.id == step.id }
-                    }
+                    StepRow(
+                        step: $step,
+                        onDuplicate: { duplicateStep(step) },
+                        onDelete: { workflow.steps.removeAll { $0.id == step.id } }
+                    )
                 }
                 .onMove { workflow.steps.move(fromOffsets: $0, toOffset: $1) }
             }
@@ -134,6 +158,9 @@ struct WorkflowDetail: View {
                 .font(.title2.bold())
 
             if runner.isRunning {
+                if runner.runningWorkflowID == workflow.id {
+                    ProgressView().controlSize(.small)
+                }
                 Button("Cancel") { runner.cancel() }
             }
             Button {
@@ -142,43 +169,97 @@ struct WorkflowDetail: View {
                 Label(runner.isRunning ? "Running…" : "Run", systemImage: "play.fill")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(runner.isRunning)
+            .disabled(runner.isRunning || runner.testingStepID != nil)
         }
         .padding()
+    }
+
+    private func duplicateStep(_ step: Step) {
+        var copy = step
+        copy.id = UUID()
+        if let index = workflow.steps.firstIndex(where: { $0.id == step.id }) {
+            workflow.steps.insert(copy, at: index + 1)
+        } else {
+            workflow.steps.append(copy)
+        }
     }
 }
 
 struct StepRow: View {
     @EnvironmentObject private var windowStore: WindowStore
+    @EnvironmentObject private var runner: Runner
     @Binding var step: Step
+    var onDuplicate: () -> Void
     var onDelete: () -> Void
     @State private var screens: [NSScreen] = NSScreen.screens
+
+    private var status: StepStatus? { runner.stepStatuses[step.id] }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Toggle("Enabled", isOn: $step.isEnabled)
                 .labelsHidden()
+            if let status {
+                statusBadge(status)
+                    .frame(width: 18, height: 18)
+            }
             Image(systemName: step.kind.symbol)
                 .frame(width: 22)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 Text(step.kind.title).font(.headline)
                 editor
+                if case .failed(let reason) = status {
+                    Text(reason).font(.caption).foregroundStyle(.red)
+                }
                 if let hint = step.kind.hint {
                     Text(hint).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
-            Button(role: .destructive, action: onDelete) {
-                Image(systemName: "trash")
+            HStack(spacing: 8) {
+                Button {
+                    runner.runSingleStep(step)
+                } label: {
+                    Image(systemName: "play.circle")
+                }
+                .buttonStyle(.borderless)
+                .disabled(runner.isRunning || runner.testingStepID != nil)
+                .help("Test this step")
+
+                Button(action: onDuplicate) {
+                    Image(systemName: "plus.square.on.square")
+                }
+                .buttonStyle(.borderless)
+                .help("Duplicate step")
+
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .help("Delete step")
             }
-            .buttonStyle(.borderless)
-            .help("Delete step")
         }
         .padding(.vertical, 4)
         .opacity(step.isEnabled ? 1 : 0.5)
+        .listRowBackground(status == .running ? Color.accentColor.opacity(0.08) : Color.clear)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             screens = NSScreen.screens
+        }
+    }
+
+    @ViewBuilder
+    private func statusBadge(_ status: StepStatus) -> some View {
+        switch status {
+        case .running:
+            ProgressView().controlSize(.small)
+        case .ok:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed(let reason):
+            Image(systemName: "xmark.octagon.fill")
+                .foregroundStyle(.red)
+                .help(reason)
         }
     }
 

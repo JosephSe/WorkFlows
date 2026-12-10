@@ -56,6 +56,37 @@ import CoreGraphics
         let p = BuiltInLayouts.all.first { $0.id == "builtin.bottom-right" }!.preview
         #expect(p == CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5))
     }
+
+    @Test @MainActor func appKitRectFlipsAroundPrimaryHeight() {
+        let primaryHeight: CGFloat = 900
+        let area = CGRect(x: 0, y: 25, width: 1440, height: 875)
+        let topHalfAX = BuiltInLayouts.all.first { $0.id == "builtin.top-half" }!.resolve(in: area)
+        let bottomHalfAX = BuiltInLayouts.all.first { $0.id == "builtin.bottom-half" }!.resolve(in: area)
+        let topAppKit = WindowEngine.appKitRect(topHalfAX, primaryHeight: primaryHeight)
+        let bottomAppKit = WindowEngine.appKitRect(bottomHalfAX, primaryHeight: primaryHeight)
+
+        #expect(topAppKit.minY > bottomAppKit.minY)
+        #expect(topAppKit.size == topHalfAX.size)
+        #expect(topAppKit.minX == topHalfAX.minX)
+        #expect(CGRect(x: topAppKit.minX, y: primaryHeight - topAppKit.maxY,
+                       width: topAppKit.width, height: topAppKit.height) == topHalfAX)
+    }
+
+    @Test func undoStackIsLIFOAndBounded() {
+        var stack = UndoStack<Int>(limit: 3)
+        #expect(stack.isEmpty)
+        #expect(stack.pop() == nil)
+
+        stack.push(1)
+        stack.push(2)
+        stack.push(3)
+        stack.push(4)
+        #expect(stack.count == 3)
+        #expect(stack.pop() == 4)
+        #expect(stack.pop() == 3)
+        #expect(stack.pop() == 2)
+        #expect(stack.pop() == nil)
+    }
 }
 
 @Suite struct SettingsTests {
@@ -63,11 +94,13 @@ import CoreGraphics
         let decoded = try JSONDecoder().decode(WindowSettings.self, from: Data(#"{"gutter": 12}"#.utf8))
         #expect(decoded.gutter == 12)
         #expect(decoded.dragEnabled)
+        #expect(decoded.showGhostPreview)
         #expect(decoded.groups.count == 2)
     }
 
     @Test func roundTrips() throws {
         var s = WindowSettings()
+        s.showGhostPreview = false
         s.hotkeys[ActionID.quickLayout] = Hotkey(keyCode: 12, modifiers: 4096)
         s.autoRules = [AutoRule(appName: "Slack")]
         s.customLayouts = [Layout(name: "Mine")]
@@ -295,5 +328,160 @@ import CoreGraphics
         #expect(state.executed == ["First"])
         #expect(runner.isRunning == false)
         #expect(runner.lastSummary == "“CancelMe” cancelled")
+    }
+}
+
+@Suite("Workspace Snapshot")
+struct WorkspaceSnapshotTests {
+    private let area = CGRect(x: 0, y: 25, width: 1440, height: 875)
+
+    @Test func matchesBuiltInLayoutWithinTolerance() {
+        // Left Half with slight ~8pt gutter offset should still match builtin.left-half.
+        let slightlyInsetLeftHalf = CGRect(x: 8, y: 33, width: 708, height: 859)
+        let matched = WorkspaceSnapshot.matchLayout(
+            for: slightlyInsetLeftHalf,
+            in: area,
+            layouts: BuiltInLayouts.all
+        )
+        #expect(matched?.id == BuiltInLayouts.prefix + "left-half")
+    }
+
+    @Test func synthesizesCustomLayoutWhenNoMatch() {
+        let customArea = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let unusual = CGRect(x: 200, y: 150, width: 600, height: 400)
+        let layout = WorkspaceSnapshot.makeCustomLayout(for: unusual, in: customArea, appName: "Notes")
+        #expect(layout.kind == .advanced)
+        #expect(layout.x == .percent(20))
+        #expect(layout.y == .percent(15))
+        #expect(layout.width == .percent(60))
+        #expect(layout.height == .percent(40))
+    }
+
+    @Test func buildWorkflowOrdersWindowsAndReusesLayouts() {
+        let unitArea = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let rightWin = CapturedWindow(
+            appName: "Slack",
+            frame: CGRect(x: 500, y: 0, width: 500, height: 1000),
+            visibleArea: unitArea,
+            display: 1
+        )
+        let customWinA = CapturedWindow(
+            appName: "Notes",
+            frame: CGRect(x: 100, y: 100, width: 450, height: 500),
+            visibleArea: unitArea,
+            display: 1
+        )
+        let customWinB = CapturedWindow(
+            appName: "Terminal",
+            frame: CGRect(x: 100, y: 100, width: 450, height: 500),
+            visibleArea: unitArea,
+            display: 2
+        )
+
+        let built = WorkspaceSnapshot.buildWorkflow(
+            from: [rightWin, customWinB, customWinA],
+            existingLayouts: BuiltInLayouts.all,
+            audioOutput: "Studio Display Speakers",
+            name: "Desk Setup"
+        )
+
+        #expect(built.newLayouts.count == 1)
+        #expect(built.workflow.steps.map(\.kind) == [
+            .openApp, .arrangeWindow,
+            .openApp, .arrangeWindow,
+            .openApp, .arrangeWindow,
+            .audioOutput,
+        ])
+        #expect(built.workflow.steps[0].primary == "Notes")
+        #expect(built.workflow.steps[2].primary == "Slack")
+        #expect(built.workflow.steps[3].secondary == BuiltInLayouts.prefix + "right-half")
+        #expect(built.workflow.steps[4].primary == "Terminal")
+        #expect(built.workflow.steps[5].secondary == built.newLayouts[0].id)
+        #expect(built.workflow.steps[5].amount == 2)
+        #expect(built.workflow.steps[6].primary == "Studio Display Speakers")
+    }
+
+    @Test func buildAutoRulesUpdatesExistingAndAppendsNew() {
+        let unitArea = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let existingRule = AutoRule(
+            appName: "slack",
+            layoutID: BuiltInLayouts.prefix + "maximize",
+            display: 0,
+            isEnabled: false
+        )
+        let slackWin = CapturedWindow(
+            appName: "Slack",
+            frame: CGRect(x: 500, y: 0, width: 500, height: 1000),
+            visibleArea: unitArea,
+            display: 2
+        )
+        let safariWin = CapturedWindow(
+            appName: "Safari",
+            frame: CGRect(x: 0, y: 0, width: 500, height: 1000),
+            visibleArea: unitArea,
+            display: 1
+        )
+
+        let built = WorkspaceSnapshot.buildAutoRules(
+            from: [slackWin, safariWin],
+            existingRules: [existingRule],
+            existingLayouts: BuiltInLayouts.all
+        )
+
+        #expect(built.newLayouts.isEmpty)
+        #expect(built.rules.count == 2)
+        #expect(built.rules[0].id == existingRule.id)
+        #expect(built.rules[0].layoutID == BuiltInLayouts.prefix + "right-half")
+        #expect(built.rules[0].display == 2)
+        #expect(built.rules[0].isEnabled == true)
+        #expect(built.rules[1].appName == "Safari")
+        #expect(built.rules[1].layoutID == BuiltInLayouts.prefix + "left-half")
+    }
+}
+
+@Suite("Runner Step Status")
+struct RunnerStepStatusTests {
+    @MainActor
+    @Test func runTracksPerStepStatusesAndFailures() async {
+        let runner = Runner(
+            executeStep: { step in
+                step.primary == "Bad" ? .failed("boom") : .ok
+            },
+            notifyUser: { _ in }
+        )
+        let s1 = Step(kind: .openApp, primary: "Good")
+        let s2 = Step(kind: .openApp, primary: "Bad")
+        let workflow = Workflow(name: "StatusCheck", steps: [s1, s2])
+
+        await withCheckedContinuation { continuation in
+            runner.run(workflow) {
+                continuation.resume()
+            }
+        }
+
+        #expect(runner.stepStatuses[s1.id] == .ok)
+        #expect(runner.stepStatuses[s2.id] == .failed("boom"))
+        #expect(runner.runningWorkflowID == nil)
+    }
+
+    @MainActor
+    @Test func runSingleStepUpdatesOnlyTargetStep() async {
+        let runner = Runner(
+            executeStep: { _ in .ok },
+            notifyUser: { _ in }
+        )
+        let target = Step(kind: .openApp, primary: "Safari")
+        let other = Step(kind: .openApp, primary: "Notes")
+
+        await withCheckedContinuation { continuation in
+            runner.runSingleStep(target) {
+                continuation.resume()
+            }
+        }
+
+        #expect(runner.stepStatuses[target.id] == .ok)
+        #expect(runner.stepStatuses[other.id] == nil)
+        #expect(runner.testingStepID == nil)
+        #expect(runner.isRunning == false)
     }
 }

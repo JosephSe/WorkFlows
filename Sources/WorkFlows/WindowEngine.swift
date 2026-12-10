@@ -1,6 +1,34 @@
 import AppKit
 import ApplicationServices
 
+/// Bounded LIFO stack for reverting recent window moves.
+struct UndoStack<Entry> {
+    private var entries: [Entry] = []
+    let limit: Int
+
+    init(limit: Int = 20) {
+        self.limit = max(limit, 1)
+    }
+
+    var isEmpty: Bool { entries.isEmpty }
+    var count: Int { entries.count }
+
+    mutating func push(_ entry: Entry) {
+        entries.append(entry)
+        if entries.count > limit {
+            entries.removeFirst(entries.count - limit)
+        }
+    }
+
+    mutating func pop() -> Entry? {
+        entries.popLast()
+    }
+
+    mutating func clear() {
+        entries.removeAll()
+    }
+}
+
 /// Moves and resizes other apps' windows through the Accessibility API.
 ///
 /// Accessibility coordinates have their origin at the top-left of the primary display and grow
@@ -21,6 +49,14 @@ enum WindowEngine {
     /// other than WorkFlows itself (the menu bar and the editor would otherwise always win).
     private(set) static var lastTargetPID: pid_t?
     private static var tracking = false
+
+    private struct UndoEntry {
+        let window: AXUIElement
+        let pid: pid_t?
+        let frame: CGRect
+    }
+
+    private static var undoStack = UndoStack<UndoEntry>()
 
     static func startTracking() {
         guard !tracking else { return }
@@ -135,6 +171,12 @@ enum WindowEngine {
         CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
+    /// Converts a rectangle from accessibility coordinates (top-left origin) to AppKit coordinates.
+    static func appKitRect(_ rect: CGRect, primaryHeight: CGFloat? = nil) -> CGRect {
+        let h = primaryHeight ?? Self.primaryHeight
+        return CGRect(x: rect.minX, y: h - rect.maxY, width: rect.width, height: rect.height)
+    }
+
     /// The screen's usable area (below the menu bar, clear of the Dock) in accessibility coordinates.
     static func visibleArea(of screen: NSScreen) -> CGRect { axRect(screen.visibleFrame) }
 
@@ -177,7 +219,8 @@ enum WindowEngine {
 
     /// Places `window` with `layout`. Returns an error message, or nil on success.
     @discardableResult
-    static func apply(_ layout: Layout, to window: AXUIElement, gutter: Double, display: Int = 0) -> String? {
+    static func apply(_ layout: Layout, to window: AXUIElement, gutter: Double, display: Int = 0,
+                      recordUndo: Bool = true, previousFrame: CGRect? = nil) -> String? {
         guard isTrusted else { return notTrustedMessage }
         if let problem = problem(with: window) { return problem }
         guard let current = frame(of: window) else { return "couldn't read the window's position" }
@@ -187,13 +230,17 @@ enum WindowEngine {
         }
         let area = visibleArea(of: screen)
         let target = inset(layout.resolve(in: area), in: area, gutter: gutter)
+        if recordUndo {
+            undoStack.push(UndoEntry(window: window, pid: pid(of: window), frame: previousFrame ?? current))
+        }
         setFrame(window, target)
         return nil
     }
 
     /// Moves `window` to an edge, corner or the centre of its display without changing its size.
     @discardableResult
-    static func move(_ position: QuickPosition, window: AXUIElement, gutter: Double) -> String? {
+    static func move(_ position: QuickPosition, window: AXUIElement, gutter: Double,
+                     recordUndo: Bool = true) -> String? {
         guard isTrusted else { return notTrustedMessage }
         if let problem = problem(with: window) { return problem }
         guard let current = frame(of: window) else { return "couldn't read the window's position" }
@@ -222,8 +269,23 @@ enum WindowEngine {
         }
         origin.x = max(origin.x, area.minX)
         origin.y = max(origin.y, area.minY)
+        if recordUndo {
+            undoStack.push(UndoEntry(window: window, pid: pid(of: window), frame: current))
+        }
         setPosition(window, origin)
         return nil
+    }
+
+    /// Reverts the most recent recorded window move or layout.
+    static func undoLastMove() -> String? {
+        guard isTrusted else { return notTrustedMessage }
+        while let entry = undoStack.pop() {
+            guard frame(of: entry.window) != nil, problem(with: entry.window) == nil else { continue }
+            setFrame(entry.window, entry.frame)
+            if let pid = entry.pid { raise(entry.window, pid: pid) }
+            return nil
+        }
+        return "nothing to undo"
     }
 
     private static func problem(with window: AXUIElement) -> String? {

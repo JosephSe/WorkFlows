@@ -246,6 +246,7 @@ enum ActionID {
     static let captureDesktop = "capture:desktop"
     static let captureClipboard = "capture:clipboard"
     static let autoLayout = "autolayout"
+    static let undoMove = "undo"
 }
 
 struct WindowSettings: Codable, Equatable {
@@ -260,6 +261,7 @@ struct WindowSettings: Codable, Equatable {
     var quickRows = 6
     var basicCols = 6
     var basicRows = 4
+    var showGhostPreview = true
     var captureTiles = true
     var customLayouts: [Layout] = []
     var groups = LayoutGroup.defaults()
@@ -289,6 +291,7 @@ struct WindowSettings: Codable, Equatable {
         quickRows = try c.decodeIfPresent(Int.self, forKey: .quickRows) ?? quickRows
         basicCols = try c.decodeIfPresent(Int.self, forKey: .basicCols) ?? basicCols
         basicRows = try c.decodeIfPresent(Int.self, forKey: .basicRows) ?? basicRows
+        showGhostPreview = try c.decodeIfPresent(Bool.self, forKey: .showGhostPreview) ?? showGhostPreview
         captureTiles = try c.decodeIfPresent(Bool.self, forKey: .captureTiles) ?? captureTiles
         customLayouts = try c.decodeIfPresent([Layout].self, forKey: .customLayouts) ?? customLayouts
         groups = try c.decodeIfPresent([LayoutGroup].self, forKey: .groups) ?? groups

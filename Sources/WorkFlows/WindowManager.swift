@@ -84,6 +84,13 @@ final class WindowManager: ObservableObject {
             let moved = autoLayout.applyAll()
             report("Auto Layout moved \(moved) window\(moved == 1 ? "" : "s")")
             return nil
+        case ActionID.undoMove:
+            if let error = WindowEngine.undoLastMove() {
+                HUDToast.shared.show(error, style: .error, duration: 1.8)
+                return error
+            }
+            HUDToast.shared.show("Undid window move", style: .info, duration: 1.6)
+            return nil
         case ActionID.captureDesktop, ActionID.captureClipboard:
             guard let target = WindowEngine.targetWindow() else { return "no window to capture" }
             return await WindowCapture.capture(window: target.window, pid: target.pid,
@@ -147,7 +154,7 @@ enum WindowSteps {
         _ = await MainActor.run {
             let store = AppDelegate.windows.store
             if let layout = store.layout(id: step.secondary), let w = WindowEngine.window(forPID: found.app.processIdentifier) {
-                WindowEngine.apply(layout, to: w, gutter: store.settings.gutter, display: display)
+                WindowEngine.apply(layout, to: w, gutter: store.settings.gutter, display: display, recordUndo: false)
             }
         }
         return .ok

@@ -94,6 +94,7 @@ final class SnapController {
     }
 
     private func mouseUp() {
+        let originFrame = startFrame
         defer { reset() }
         guard dragging, panel.isShown else { return }
         let chosen = panel.hovered
@@ -102,15 +103,15 @@ final class SnapController {
 
         // The drag's own final move is still in flight; place the window after it lands.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            MainActor.assumeIsolated { self?.perform(chosen.action, window: window, pid: pid) }
+            MainActor.assumeIsolated { self?.perform(chosen.action, window: window, pid: pid, previousFrame: originFrame) }
         }
     }
 
-    private func perform(_ action: PanelAction, window: AXUIElement, pid: pid_t) {
+    private func perform(_ action: PanelAction, window: AXUIElement, pid: pid_t, previousFrame: CGRect) {
         switch action {
         case .layout(let id):
             guard let layout = store.layout(id: id) else { return }
-            if let error = WindowEngine.apply(layout, to: window, gutter: store.settings.gutter) { onError?(error) }
+            if let error = WindowEngine.apply(layout, to: window, gutter: store.settings.gutter, previousFrame: previousFrame) { onError?(error) }
         case .capture(let destination):
             Task {
                 if let error = await WindowCapture.capture(window: window, pid: pid, to: destination) { onError?(error) }

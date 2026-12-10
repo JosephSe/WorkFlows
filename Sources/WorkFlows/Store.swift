@@ -7,6 +7,7 @@ final class Store: ObservableObject {
     @Published var workflows: [Workflow] {
         didSet { scheduleSave() }
     }
+    @Published var pendingSelection: Workflow.ID?
 
     private let fileURL: URL
     private var saveTask: Task<Void, Never>?

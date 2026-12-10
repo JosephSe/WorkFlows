@@ -54,15 +54,26 @@ enum Discovery {
         return parseAudioOutputs(result.output)
     }
 
+    static func currentAudioOutput() async -> String? {
+        let result = await Shell.tool("SwitchAudioSource", ["-c", "-t", "output"])
+        guard result.ok else { return nil }
+        return cleanAudioDeviceName(result.output)
+    }
+
     static func parseAudioOutputs(_ output: String) -> [Choice] {
         output.split(separator: "\n").compactMap { line in
-            // Output may be "Name" or "Name (output)" depending on version; strip the suffix.
-            var name = String(line).trimmingCharacters(in: .whitespaces)
-            for suffix in [" (output)", " (input)", " (system)"] where name.hasSuffix(suffix) {
-                name = String(name.dropLast(suffix.count))
-            }
-            return name.isEmpty ? nil : Choice(label: name, value: name)
+            guard let name = cleanAudioDeviceName(String(line)) else { return nil }
+            return Choice(label: name, value: name)
         }
+    }
+
+    private static func cleanAudioDeviceName(_ raw: String) -> String? {
+        // Output may be "Name" or "Name (output)" depending on version; strip the suffix.
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" (output)", " (input)", " (system)"] where name.hasSuffix(suffix) {
+            name = String(name.dropLast(suffix.count))
+        }
+        return name.isEmpty ? nil : name
     }
 
     static func shortcuts() async -> [Choice] {

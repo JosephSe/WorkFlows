@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import QuartzCore
 
 enum PanelAction: Equatable {
     case layout(String)
@@ -33,9 +34,13 @@ final class PanelModel: ObservableObject {
 @MainActor
 final class SnapPanelController {
     private let panel: NSPanel
+    private let ghost = SnapGhostController()
     let model = PanelModel()
     private(set) var isShown = false
     private(set) var screen: NSScreen?
+    private var ghostLayouts: [String: Layout] = [:]
+    private var ghostGutter: Double = 0
+    private var ghostEnabled = false
 
     init() {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -64,6 +69,10 @@ final class SnapPanelController {
         self.screen = screen
         model.aspect = screen.frame.width / max(screen.frame.height, 1)
         model.hoverID = nil
+        ghostLayouts = Dictionary(uniqueKeysWithValues: layouts.map { ($0.id, $0) })
+        ghostGutter = settings.gutter
+        ghostEnabled = settings.showGhostPreview && settings.viewMode != .zones
+        ghost.hide()
 
         if settings.viewMode == .zones {
             showZones(on: screen, layouts: layouts, gutter: settings.gutter)
@@ -75,6 +84,7 @@ final class SnapPanelController {
     }
 
     func hide() {
+        ghost.hide()
         guard isShown else { return }
         isShown = false
         panel.orderOut(nil)
@@ -88,7 +98,19 @@ final class SnapPanelController {
         let hits = model.items.filter { $0.frame.contains(local) }
         // Zones can overlap (e.g. a half and a quarter): the smallest region under the cursor wins.
         let best = hits.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-        if best?.id != model.hoverID { model.hoverID = best?.id }
+        if best?.id != model.hoverID {
+            model.hoverID = best?.id
+            if ghostEnabled, let screen, let best,
+               case .layout(let id) = best.action,
+               let layout = ghostLayouts[id] {
+                let area = WindowEngine.visibleArea(of: screen)
+                let axTarget = WindowEngine.inset(layout.resolve(in: area), in: area, gutter: ghostGutter)
+                let appKitTarget = WindowEngine.appKitRect(axTarget)
+                ghost.show(frame: appKitTarget, title: layout.name)
+            } else {
+                ghost.hide()
+            }
+        }
     }
 
     // MARK: Building the panel
@@ -157,6 +179,84 @@ final class SnapPanelController {
         origin.x = min(max(origin.x, visible.minX), visible.maxX - size.width)
         origin.y = min(max(origin.y, visible.minY), visible.maxY - size.height)
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
+    }
+}
+
+// MARK: - Translucent Ghost Preview
+
+@MainActor
+private final class GhostModel: ObservableObject {
+    @Published var title = ""
+}
+
+private struct GhostPreviewView: View {
+    @ObservedObject var model: GhostModel
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.accentColor.opacity(0.18))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2.5)
+            )
+            .overlay {
+                if !model.title.isEmpty {
+                    Text(model.title)
+                        .font(.headline)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.25)))
+                }
+            }
+    }
+}
+
+/// Shows a non-activating, click-through translucent preview of where a snapped window will land.
+@MainActor
+final class SnapGhostController {
+    private let panel: NSPanel
+    private let model = GhostModel()
+    private(set) var isShown = false
+
+    init() {
+        panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .floating
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        let hosting = NSHostingView(rootView: GhostPreviewView(model: model))
+        hosting.sizingOptions = []
+        panel.contentView = hosting
+    }
+
+    func show(frame: CGRect, title: String) {
+        model.title = title
+        if isShown {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            isShown = true
+            panel.setFrame(frame, display: true)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                panel.animator().alphaValue = 1
+            }
+        }
+    }
+
+    func hide() {
+        guard isShown else { return }
+        isShown = false
+        panel.orderOut(nil)
     }
 }
 

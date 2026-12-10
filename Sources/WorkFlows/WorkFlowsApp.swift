@@ -100,6 +100,14 @@ struct WorkFlowsApp: App {
 
             Divider()
 
+            Button("Snapshot Current Workspace") {
+                Task {
+                    if await WorkspaceSnapshot.snapshotToWorkflow(store: store, windowStore: windowStore) != nil {
+                        openWindow(id: "editor")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
+            }
             Button("Edit Workflows…") {
                 openWindow(id: "editor")
                 NSApp.activate(ignoringOtherApps: true)
@@ -157,6 +165,7 @@ struct WorkFlowsApp: App {
                 }
             }
             Button("Quick Layout…") { windows.perform(ActionID.quickLayout) }
+            Button("Undo Last Move") { windows.perform(ActionID.undoMove) }
 
             Menu("Capture Window") {
                 Button("Save to Desktop") { windows.perform(ActionID.captureDesktop) }

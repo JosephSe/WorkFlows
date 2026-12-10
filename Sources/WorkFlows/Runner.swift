@@ -149,44 +149,66 @@ struct LogLine: Identifiable {
     let text: String
 }
 
+enum StepStatus: Equatable {
+    case running
+    case ok
+    case failed(String)
+}
+
 @MainActor
 final class Runner: ObservableObject {
     @Published private(set) var log: [LogLine] = []
     @Published private(set) var runningName: String?
+    @Published private(set) var runningWorkflowID: Workflow.ID?
+    @Published private(set) var stepStatuses: [Step.ID: StepStatus] = [:]
+    @Published private(set) var testingStepID: Step.ID?
     @Published private(set) var lastSummary: String?
 
     private var task: Task<Void, Never>?
     private let executeStep: (@Sendable (Step) async -> StepOutcome)?
     private let notifyUser: (@Sendable (String) async -> Void)?
+    private let onToast: (@MainActor (String, String?, HUDToast.Style, TimeInterval?) -> Void)?
 
     init(
         executeStep: (@Sendable (Step) async -> StepOutcome)? = nil,
-        notifyUser: (@Sendable (String) async -> Void)? = nil
+        notifyUser: (@Sendable (String) async -> Void)? = nil,
+        onToast: (@MainActor (String, String?, HUDToast.Style, TimeInterval?) -> Void)? = nil
     ) {
         self.executeStep = executeStep
         self.notifyUser = notifyUser
+        self.onToast = onToast
     }
 
     var isRunning: Bool { runningName != nil }
 
     /// `onFinish` runs after the last step and the completion notification, or right away if nothing runs.
     func run(_ workflow: Workflow, onFinish: (() -> Void)? = nil) {
-        guard !isRunning else { return }
+        guard !isRunning, testingStepID == nil else { return }
         let steps = workflow.steps.filter(\.isEnabled)
         guard !steps.isEmpty else {
             log = [LogLine(level: .failed, text: "“\(workflow.name)” has no enabled steps")]
+            showToast("“\(workflow.name)” has no enabled steps", subtitle: nil, style: .error, duration: 2.2)
             onFinish?()
             return
         }
 
         runningName = workflow.name
+        runningWorkflowID = workflow.id
+        stepStatuses = [:]
         log = [LogLine(level: .info, text: "Running “\(workflow.name)”")]
 
         task = Task {
             var failures = 0
-            for step in steps {
+            for (index, step) in steps.enumerated() {
                 if Task.isCancelled { break }
                 let stepSummary = step.summary(layouts: AppDelegate.windows.store.allLayouts)
+                stepStatuses[step.id] = .running
+                showToast(
+                    "Running “\(workflow.name)” (\(index + 1)/\(steps.count))",
+                    subtitle: stepSummary,
+                    style: .loading,
+                    duration: nil
+                )
                 let outcome = if let executeStep {
                     await executeStep(step)
                 } else {
@@ -194,9 +216,11 @@ final class Runner: ObservableObject {
                 }
                 switch outcome {
                 case .ok:
+                    stepStatuses[step.id] = .ok
                     log.append(LogLine(level: .ok, text: stepSummary))
                 case .failed(let reason):
                     failures += 1
+                    stepStatuses[step.id] = .failed(reason)
                     log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
                 }
             }
@@ -212,7 +236,12 @@ final class Runner: ObservableObject {
             log.append(LogLine(level: failures == 0 ? .info : .failed, text: summary))
             lastSummary = summary
             runningName = nil
+            runningWorkflowID = nil
             task = nil
+
+            let toastStyle: HUDToast.Style = Task.isCancelled ? .info : (failures == 0 ? .success : .error)
+            showToast(summary, subtitle: nil, style: toastStyle, duration: failures == 0 ? 2.2 : 3.5)
+
             if let notifyUser {
                 await notifyUser(summary)
             } else {
@@ -222,6 +251,47 @@ final class Runner: ObservableObject {
                 Self.closeVisibleWindows()
             }
             onFinish?()
+        }
+    }
+
+    func runSingleStep(_ step: Step, onFinish: (() -> Void)? = nil) {
+        guard !isRunning, testingStepID == nil else {
+            onFinish?()
+            return
+        }
+        testingStepID = step.id
+        stepStatuses[step.id] = .running
+        let stepSummary = step.summary(layouts: AppDelegate.windows.store.allLayouts)
+        log.append(LogLine(level: .info, text: "Testing: \(stepSummary)"))
+        showToast("Testing step", subtitle: stepSummary, style: .loading, duration: nil)
+
+        task = Task {
+            let outcome = if let executeStep {
+                await executeStep(step)
+            } else {
+                await StepExecutor.execute(step)
+            }
+            switch outcome {
+            case .ok:
+                stepStatuses[step.id] = .ok
+                log.append(LogLine(level: .ok, text: "\(stepSummary) (test passed)"))
+                showToast("Step passed", subtitle: stepSummary, style: .success, duration: 2.0)
+            case .failed(let reason):
+                stepStatuses[step.id] = .failed(reason)
+                log.append(LogLine(level: .failed, text: "\(stepSummary): \(reason)"))
+                showToast("Step failed", subtitle: reason, style: .error, duration: 3.2)
+            }
+            testingStepID = nil
+            task = nil
+            onFinish?()
+        }
+    }
+
+    private func showToast(_ title: String, subtitle: String?, style: HUDToast.Style, duration: TimeInterval?) {
+        if let onToast {
+            onToast(title, subtitle, style, duration)
+        } else if notifyUser == nil {
+            HUDToast.shared.show(title, subtitle: subtitle, style: style, duration: duration)
         }
     }
 
