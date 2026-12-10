@@ -48,9 +48,21 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# Ad-hoc signature: enough for running locally and for Launch at Login.
-codesign --force --deep --sign - "$APP"
-echo "Built $APP"
+# Use a persistent local certificate when available so macOS preserves TCC permissions
+# (Accessibility / Screen Recording) across rebuilds; otherwise fall back to ad-hoc ("-").
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+    SIGN_IDENTITY="$CODESIGN_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"WorkFlows Dev"'; then
+    SIGN_IDENTITY="WorkFlows Dev"
+else
+    SIGN_IDENTITY="-"
+fi
+
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
+echo "Built $APP (signed: $SIGN_IDENTITY)"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "Tip: Create a 'WorkFlows Dev' Code Signing cert in Keychain Access to keep Accessibility/Screen Recording permissions across rebuilds."
+fi
 
 if [[ "${1:-}" == "--install" ]]; then
     pkill -x WorkFlows 2>/dev/null || true

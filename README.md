@@ -54,7 +54,7 @@ macOS has no public API to toggle Focus. In the Shortcuts app, make a Shortcut c
 
 Open it from the menu bar: **Windows → Window Manager…**. Everything below is free and runs inside WorkFlows.
 
-**Permissions.** Moving other apps' windows needs **Accessibility** (System Settings → Privacy & Security → Accessibility). Window Capture also needs **Screen Recording**. The Permissions section of the General tab shows both and links to the right pane. The app is ad-hoc signed, so macOS may ask you to allow it again after you rebuild it; if windows stop moving, toggle WorkFlows off and on in that list.
+**Permissions.** Moving other apps' windows needs **Accessibility** (System Settings → Privacy & Security → Accessibility). Window Capture also needs **Screen Recording**. The Permissions section of the General tab shows both and links to the right pane. By default the app is ad-hoc signed, so macOS may treat each rebuild as a new app—if permissions stop working after rebuilding, remove **WorkFlows** (`−`) and re-add it. To preserve permissions across rebuilds, create a local **Code Signing** certificate named `WorkFlows Dev` in Keychain Access (or pass `CODESIGN_IDENTITY`), and `build_app.sh` will sign with it automatically.
 
 | Feature | How it works |
 |---|---|
