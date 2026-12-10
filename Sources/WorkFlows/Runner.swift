@@ -190,12 +190,22 @@ final class Runner: ObservableObject {
             runningName = nil
             task = nil
             await Self.notify(summary)
+            if !Task.isCancelled {
+                Self.closeVisibleWindows()
+            }
             onFinish?()
         }
     }
 
     func cancel() {
         task?.cancel()
+    }
+
+    private static func closeVisibleWindows() {
+        for window in NSApp?.windows ?? []
+        where window.isVisible && window.level == .normal && !(window is NSPanel) {
+            window.close()
+        }
     }
 
     private static func notify(_ text: String) async {
