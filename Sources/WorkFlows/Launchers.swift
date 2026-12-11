@@ -24,7 +24,11 @@ enum Launchers {
 
     /// Creates or renames a launcher per workflow and removes the ones whose workflow is gone.
     /// Only touches bundles carrying our identifier prefix.
-    static func sync(_ workflows: [Workflow]) {
+    static func sync(
+        _ workflows: [Workflow],
+        directory: URL = Launchers.directory,
+        iconURL: URL? = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+    ) {
         let fm = FileManager.default
         let dir = directory
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -43,7 +47,8 @@ enum Launchers {
         var changed = false
         let existing = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         for url in existing where url.pathExtension == "app" && isLauncher(url) {
-            let keep = wanted[url.lastPathComponent].map { installedID(at: url) == $0.id.uuidString } ?? false
+            let matchesID = wanted[url.lastPathComponent].map { installedID(at: url) == $0.id.uuidString } ?? false
+            let keep = matchesID && !needsIconUpdate(at: url, expectedIcon: iconURL)
             if !keep {
                 try? fm.removeItem(at: url)
                 changed = true
@@ -52,7 +57,7 @@ enum Launchers {
         for (fileName, workflow) in wanted {
             let url = dir.appendingPathComponent(fileName)
             if fm.fileExists(atPath: url.path) { continue }
-            if write(workflow, named: String(fileName.dropLast(4)), to: url) { changed = true }
+            if write(workflow, named: String(fileName.dropLast(4)), to: url, iconURL: iconURL) { changed = true }
         }
 
         if changed {
@@ -76,10 +81,29 @@ enum Launchers {
         return String(id.dropFirst(bundlePrefix.count))
     }
 
-    private static func write(_ workflow: Workflow, named name: String, to app: URL) -> Bool {
+    private static func needsIconUpdate(at app: URL, expectedIcon: URL?) -> Bool {
+        guard let expectedIcon, FileManager.default.fileExists(atPath: expectedIcon.path) else {
+            return false
+        }
+        let plistURL = app.appendingPathComponent("Contents/Info.plist")
+        guard let dict = NSDictionary(contentsOf: plistURL),
+              (dict["CFBundleIconFile"] as? String) == "AppIcon" else {
+            return true
+        }
+        let iconDest = app.appendingPathComponent("Contents/Resources/AppIcon.icns")
+        guard FileManager.default.fileExists(atPath: iconDest.path) else {
+            return true
+        }
+        return !FileManager.default.contentsEqual(atPath: iconDest.path, andPath: expectedIcon.path)
+    }
+
+    private static func write(_ workflow: Workflow, named name: String, to app: URL, iconURL: URL?) -> Bool {
         let fm = FileManager.default
-        let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
         let id = workflow.id.uuidString
+        let hasIcon = iconURL.map { fm.fileExists(atPath: $0.path) } ?? false
+        let iconEntry = hasIcon ? "\n    <key>CFBundleIconFile</key><string>AppIcon</string>" : ""
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -88,7 +112,7 @@ enum Launchers {
             <key>CFBundleName</key><string>\(xmlEscape(name))</string>
             <key>CFBundleDisplayName</key><string>\(xmlEscape(name))</string>
             <key>CFBundleIdentifier</key><string>\(bundlePrefix)\(id)</string>
-            <key>CFBundleExecutable</key><string>launch</string>
+            <key>CFBundleExecutable</key><string>launch</string>\(iconEntry)
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleVersion</key><string>1</string>
             <key>LSUIElement</key><true/>
@@ -102,7 +126,14 @@ enum Launchers {
 
         do {
             try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
-            try plist.write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+            if hasIcon, let iconURL {
+                let resources = contents.appendingPathComponent("Resources", isDirectory: true)
+                try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+                let destIcon = resources.appendingPathComponent("AppIcon.icns")
+                if fm.fileExists(atPath: destIcon.path) { try? fm.removeItem(at: destIcon) }
+                try fm.copyItem(at: iconURL, to: destIcon)
+            }
+            try plist.write(to: contents.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
             let exe = macOS.appendingPathComponent("launch")
             try script.write(to: exe, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
@@ -118,6 +149,17 @@ enum Launchers {
         sign.standardError = FileHandle.nullDevice
         try? sign.run()
         sign.waitUntilExit()
+
+        let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if fm.isExecutableFile(atPath: lsregisterPath) {
+            let lsregister = Process()
+            lsregister.executableURL = URL(fileURLWithPath: lsregisterPath)
+            lsregister.arguments = ["-f", app.path]
+            lsregister.standardOutput = FileHandle.nullDevice
+            lsregister.standardError = FileHandle.nullDevice
+            try? lsregister.run()
+            lsregister.waitUntilExit()
+        }
         return true
     }
 

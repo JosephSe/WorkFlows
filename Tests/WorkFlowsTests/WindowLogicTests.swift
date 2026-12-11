@@ -873,3 +873,37 @@ struct CommandPaletteTests {
         #expect(RunTriggerSource.palette.symbol == "command")
     }
 }
+
+@Suite("Launcher Icons")
+struct LauncherIconTests {
+    @Test func syncBundlesAppIconAndUpdatesOutdatedIcons() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("workflows-launcher-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let launchersDir = root.appendingPathComponent("Launchers", isDirectory: true)
+        let sourceIcon = root.appendingPathComponent("AppIcon.icns")
+        let iconV1 = Data("icns-v1-payload".utf8)
+        try iconV1.write(to: sourceIcon)
+
+        let workflow = Workflow(name: "Panithudangu")
+        Launchers.sync([workflow], directory: launchersDir, iconURL: sourceIcon)
+
+        let appURL = launchersDir.appendingPathComponent("Panithudangu.app", isDirectory: true)
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        let destIconURL = appURL.appendingPathComponent("Contents/Resources/AppIcon.icns")
+
+        let dict = try #require(NSDictionary(contentsOf: plistURL))
+        #expect((dict["CFBundleIconFile"] as? String) == "AppIcon")
+        #expect(FileManager.default.fileExists(atPath: destIconURL.path))
+        #expect(try Data(contentsOf: destIconURL) == iconV1)
+
+        // Updating the source icon replaces the existing launcher's cached icon automatically.
+        let iconV2 = Data("icns-v2-updated-payload".utf8)
+        try iconV2.write(to: sourceIcon)
+        Launchers.sync([workflow], directory: launchersDir, iconURL: sourceIcon)
+
+        #expect(try Data(contentsOf: destIconURL) == iconV2)
+    }
+}
